@@ -4,7 +4,8 @@ import { Button } from "../components/Button";
 import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiPost } from "../lib/api";
-import type { MemoryItem } from "../lib/types";
+import type { MemoryItem, PropagationInfo } from "../lib/types";
+import { PropagationBar } from "./PropagationBar";
 
 export function TranscriptReading({ segment }: { segment: MemoryItem }) {
   const { t } = useI18n();
@@ -12,21 +13,24 @@ export function TranscriptReading({ segment }: { segment: MemoryItem }) {
   const [saved, setSaved] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [propagation, setPropagation] = useState<PropagationInfo | null>(null);
   const reading = saved ?? segment.text;
   const original = segment.original_text ?? segment.text;
+  const segNum = Number(segment.id.slice(2));
 
   async function save() {
     if (!draft?.trim()) return;
     setSaving(true);
     try {
-      const res = await apiPost<{ reading: string }>("/api/admin/context/review/transcript", {
-        segment_id: Number(segment.id.slice(2)),
+      const res = await apiPost<{ reading: string; propagation?: PropagationInfo }>("/api/admin/context/review/transcript", {
+        segment_id: segNum,
         action: "edit",
         expected: reading,
         reading: draft,
       });
       setSaved(res.reading);
       setDraft(null);
+      setPropagation(res.propagation ?? null);
     } catch (err) {
       showError(err);
     } finally {
@@ -65,6 +69,7 @@ export function TranscriptReading({ segment }: { segment: MemoryItem }) {
         <Button size="sm" onClick={() => setDraft(null)} disabled={saving}>{t("取消")}</Button>
       </div>
     </form>}
+    <PropagationBar compact info={propagation} excludeSegmentId={segNum} onDismiss={() => setPropagation(null)} />
     {original !== reading && <details className="text-xs text-[var(--text-muted)]">
       <summary className="cursor-pointer">{t("查看原始转写")}</summary>
       <p className="mt-1 whitespace-pre-wrap break-words">{original}</p>

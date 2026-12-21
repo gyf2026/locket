@@ -52,9 +52,10 @@ def _facts(rt, material_id: int) -> list:
     return rt.service.context.repo.q(
         "SELECT f.* FROM ctx_facts f JOIN ctx_evidence e ON e.fact_id = f.id"
         " WHERE e.material_id = ? ORDER BY f.id", (int(material_id),))
-T10 = datetime(2026, 12, 7, 2, 0, tzinfo=UTC)  # 上海 10:00
-T15 = datetime(2026, 12, 7, 7, 0, tzinfo=UTC)  # 上海 15:00
-T18 = datetime(2026, 12, 7, 10, 0, tzinfo=UTC)  # 上海 18:00
+_BASE_DAY = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+T10 = _BASE_DAY + timedelta(hours=2)   # 上海 10:00
+T15 = _BASE_DAY + timedelta(hours=7)   # 上海 15:00
+T18 = _BASE_DAY + timedelta(hours=10)  # 上海 18:00
 
 
 def _payload(res) -> dict:  # noqa: ANN001
@@ -276,7 +277,7 @@ async def test_e2e_permissions_handoff_timeline_and_llm_merge(rt: Runtime) -> No
         assert handoff["project"]["name"] == "Demo Repo"
         assert handoff["next"][0]["statement"] == "运行集成测试"
         assert [d["statement"] for d in handoff["decisions"]] == ["ESP32 离线缓存设为 3 小时"]
-        assert [p["statement"] for p in handoff["recent_progress"]] == ["将 ESP32 离线缓存改成 3 小时并进入测试"]
+        assert [p["statement"] for p in handoff["recent_progress"]] == ["将 ESP32 离线缓存改成 3 小时并进入测试", "初始搭建脚手架"]
         assert "transcript:read" in _err(await c_cursor.call_tool("search_transcript", {"query": "密码"}))
 
         changes = _payload(await c_cursor.call_tool("list_changes", {}))

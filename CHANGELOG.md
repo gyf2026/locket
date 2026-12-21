@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.54] - 2026-12-21
+
+- Added cross-layer propagation for corrections and person updates while keeping raw transcripts/reports immutable and protecting human-edited records by default.
+- Preserved old person names as confirmed aliases on rename/merge and synced voice samples, speaker labels, participants, tags, bound facts, related summaries (including polished transcripts), and active insights with compact batch undo support.
+- Added term propagation preview/apply/undo APIs and inline UI (`PropagationBar`) across people, memory inspector, transcript review, and context views, plus person note editing and debounced background calibration for recent unedited records.
+- Added active-insight dirty debouncing, safe JSON guards, and `sensitive:edit` scope enforcement for propagation updates.
+
 ## [1.7.53] - 2026-12-21
 
 - Clarified recording organization controls and moved the recording organization settings entry next to voice transcription.

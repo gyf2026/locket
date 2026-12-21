@@ -149,6 +149,7 @@ class ContextService:
         # 是否有可用的整理模型;由 ContextOrganizer 维护,供材料状态接口展示。
         self.organizer_ready: bool | None = None
         self.wake_organizer: Callable[[], None] | None = None
+        self.wake_insights: Callable[[], None] | None = None
         self.unpause_organizer: Callable[[], None] | None = None
         self.images_enabled: Callable[[], bool] = images_enabled or (lambda: True)
         self.insights_enabled: Callable[[], bool] = insights_enabled or (lambda: True)
@@ -2407,6 +2408,8 @@ class ContextService:
         ):
             raise PermissionDenied("关联冲突或人物需由本人处理")
         now = self._now()
+        dirty_insights = False
+        stmt_pair: tuple[str, str] | None = None
         with self.store._tx() as c:
             try:
                 if action == "confirm":
@@ -2416,6 +2419,9 @@ class ContextService:
                     if statement is not None:
                         new = self._clean(statement, MAX_STATEMENT, "statement")
                         if new != row["statement"]:
+                            from .propagation import extract_changed_pair
+
+                            stmt_pair = extract_changed_pair(row["statement"], new)
                             self.repo.log_edit(c, int(fact_id), p.name, "statement", row["statement"], new, note, now)
                             self.repo.update_statement(c, int(fact_id), new)
                     if person_name is not None:
@@ -2437,11 +2443,26 @@ class ContextService:
                         if o is not None and o["state"] == "disputed" and not others:
                             self.repo.transition(c, int(old), "confirmed", actor=p.name, now=now, can_confirm=True,
                                                  note=f"#{fact_id} 被驳回,恢复")
+                c.execute("DELETE FROM ctx_agent_fact_summaries WHERE fact_id = ?", (int(fact_id),))
+                from .propagation import mark_insights_dirty_tx
+
+                dirty_insights = mark_insights_dirty_tx(c, to_iso(now))
             except StateError as err:
                 raise InvalidInput(str(err), err.code) from None
+        if dirty_insights and self.wake_insights:
+            self.wake_insights()
         cur = self.repo.fact(int(fact_id))
         assert cur is not None
-        return {"fact_id": int(fact_id), "state": cur["state"]}
+        out: dict[str, Any] = {"fact_id": int(fact_id), "state": cur["state"]}
+        if stmt_pair and self.can_confirm(p):
+            from .propagation import preview_term_propagation
+
+            preview = preview_term_propagation(
+                self.store, self, p, old_term=stmt_pair[0], new_term=stmt_pair[1], exclude_fact_id=int(fact_id),
+            )
+            if preview["counts"]["total"] > 0:
+                out["propagation"] = {"suggestions": [preview]}
+        return out
 
     def _open_conflicts(self, row: sqlite3.Row) -> list[sqlite3.Row]:
         ids: dict[int, sqlite3.Row] = {}
@@ -2488,9 +2509,15 @@ class ContextService:
         if content_change and row["state"] == "confirmed" and not can_confirm:
             raise PermissionDenied("已确认的事实只有用户本人或 admin 令牌可以修改内容", "confirmed_readonly")
         now = self._now()
+        dirty_insights = False
+        stmt_pair: tuple[str, str] | None = None
         with self.store._tx() as c:
             if statement is not None:
                 new = self._clean(statement, MAX_STATEMENT, "statement")
+                if new != row["statement"]:
+                    from .propagation import extract_changed_pair
+
+                    stmt_pair = extract_changed_pair(row["statement"], new)
                 self.repo.log_edit(c, int(fact_id), p.name, "statement", row["statement"], new, reason, now)
                 self.repo.update_statement(c, int(fact_id), new)
             if due_at is not None:
@@ -2513,10 +2540,25 @@ class ContextService:
                         raise PermissionDenied(str(err), err.code) from None
                     raise InvalidInput(str(err), err.code) from None
             c.execute("UPDATE ctx_facts SET updated_at = ? WHERE id = ?", (to_iso(now), int(fact_id)))
+            c.execute("DELETE FROM ctx_agent_fact_summaries WHERE fact_id = ?", (int(fact_id),))
+            from .propagation import mark_insights_dirty_tx
+
+            dirty_insights = mark_insights_dirty_tx(c, to_iso(now))
         self._index_pending()
+        if dirty_insights and self.wake_insights:
+            self.wake_insights()
         cur = self.repo.fact(int(fact_id))
         assert cur is not None
-        return {"fact": self._hit(cur, self.visibility(p))}
+        out: dict[str, Any] = {"fact": self._hit(cur, self.visibility(p))}
+        if stmt_pair and self.can_confirm(p):
+            from .propagation import preview_term_propagation
+
+            preview = preview_term_propagation(
+                self.store, self, p, old_term=stmt_pair[0], new_term=stmt_pair[1], exclude_fact_id=int(fact_id),
+            )
+            if preview["counts"]["total"] > 0:
+                out["propagation"] = {"suggestions": [preview]}
+        return out
 
     def delete_fact(self, p: Principal, fact_id: int) -> dict[str, Any]:
         row = self.repo.fact(int(fact_id))
@@ -2587,45 +2629,163 @@ class ContextService:
             resolved_id = entity["id"]
             self.repo.add_alias(c, resolved_id, alias, origin="user", confirmed=True)
             c.execute("UPDATE ctx_entities SET confirmed = 1 WHERE id = ?", (resolved_id,))
-        return {"entity_id": resolved_id, "alias": alias, "confirmed": True}
+        out: dict[str, Any] = {"entity_id": resolved_id, "alias": alias, "confirmed": True}
+        if entity["kind"] == "person":
+            from .propagation import is_safe_term, preview_term_propagation
+
+            clean_alias = (alias or "").strip()
+            canonical = str(entity["canonical_name"])
+            if is_safe_term(clean_alias) and norm(clean_alias) != norm(canonical):
+                preview = preview_term_propagation(self.store, self, p, old_term=clean_alias, new_term=canonical)
+                if preview["counts"]["total"] > 0:
+                    out["propagation"] = {"suggestions": [preview]}
+        return out
 
     def update_entity(
         self, p: Principal, entity_id: int, *, name: str | None = None, attrs: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         self._require_admin(p)
         now = self._now()
+        prop_batch: dict[str, Any] | None = None
+        old_person_name = ""
+        new_person_name = ""
+        queued_cal = False
+        dirty_insights = False
         with self.store._tx() as c:
             e = self.repo.entity(entity_id)
             if e is None:
                 raise NotFound()
+            eid = int(e["id"])
+            old_attrs = json.loads(e["attrs"] or "{}") if e["attrs"] else {}
+            if not isinstance(old_attrs, dict):
+                old_attrs = {}
+            is_person = e["kind"] == "person"
             if name:
                 nm = self._clean(name, MAX_NAME, "name")
                 if e["kind"] == "project":
                     rename_project(c, self, e, nm, now)
                 else:
+                    old_name = str(e["canonical_name"])
                     c.execute("UPDATE ctx_entities SET canonical_name = ?, norm_name = ?, confirmed = 1, updated_at = ? WHERE id = ?",
-                              (nm, norm(nm), to_iso(now), int(e["id"])))
-                    c.execute("DELETE FROM ctx_vectors WHERE kind = 'entity' AND ref_id = ?", (int(e["id"]),))
+                              (nm, norm(nm), to_iso(now), eid))
+                    c.execute("DELETE FROM ctx_vectors WHERE kind = 'entity' AND ref_id = ?", (eid,))
+                    if is_person and nm != old_name:
+                        from .propagation import sync_person_rename_tx
+
+                        old_person_name = old_name
+                        new_person_name = nm
+                        prop_batch = sync_person_rename_tx(
+                            self.store, self.repo, c,
+                            entity_id=eid, old_name=old_name, new_name=nm, actor=p.name, now=now,
+                            can_edit_sensitive=has_scope(p, "sensitive:edit"),
+                        )
+                        dirty_insights = bool(prop_batch and prop_batch.get("batch_id"))
             if attrs is not None:
-                merged = {**json.loads(e["attrs"] or "{}"), **attrs}
+                merged = {**old_attrs, **attrs}
                 c.execute("UPDATE ctx_entities SET attrs = ?, updated_at = ? WHERE id = ?",
-                          (json.dumps(merged, ensure_ascii=False), to_iso(now), int(e["id"])))
-        return {"entity_id": int(e["id"])}
+                          (json.dumps(merged, ensure_ascii=False), to_iso(now), eid))
+                if is_person:
+                    from .propagation import enqueue_person_calibration_tx, mark_insights_dirty_tx
+
+                    old_note = str(old_attrs.get("note") or "").strip()
+                    new_note = str(merged.get("note") or "").strip()
+                    if new_note != old_note:
+                        if new_note:
+                            enqueue_person_calibration_tx(c, eid, to_iso(now))
+                            queued_cal = True
+                        dirty_insights = mark_insights_dirty_tx(c, to_iso(now)) or dirty_insights
+        if queued_cal and self.wake_organizer:
+            self.wake_organizer()
+        if dirty_insights and self.wake_insights:
+            self.wake_insights()
+        out: dict[str, Any] = {"entity_id": eid}
+        propagation: dict[str, Any] = {}
+        if prop_batch and prop_batch.get("batch_id"):
+            propagation["batch"] = prop_batch
+        if queued_cal:
+            propagation["calibration_queued"] = True
+        if old_person_name and new_person_name:
+            from .propagation import is_safe_term, preview_term_propagation
+
+            if is_safe_term(old_person_name):
+                preview = preview_term_propagation(
+                    self.store, self, p, old_term=old_person_name, new_term=new_person_name,
+                )
+                if preview["counts"]["total"] > 0:
+                    propagation["suggestions"] = [preview]
+        if propagation:
+            out["propagation"] = propagation
+        return out
 
     def merge_entities(self, p: Principal, keep: int, drop: int) -> dict[str, Any]:
         from .review import merge_project_entities
 
         self._require_admin(p)
-        kinds = [row["kind"] for row in self.repo.q("SELECT kind FROM ctx_entities WHERE id IN (?, ?)", (keep, drop))]
+        rows = self.repo.q("SELECT id, kind, canonical_name, attrs FROM ctx_entities WHERE id IN (?, ?)", (keep, drop))
+        kinds = [row["kind"] for row in rows]
+        propagation: dict[str, Any] | None = None
+        note_changed = False
+        dirty_insights = False
+        drop_name = ""
+        keep_name = ""
         if keep != drop and kinds == ["project", "project"]:
             merge_project_entities(self, p, int(keep), int(drop))
         else:
+            row_by_id = {int(r["id"]): r for r in rows}
+            keep_row = row_by_id.get(int(keep))
+            drop_row = row_by_id.get(int(drop))
+            is_person_merge = (
+                keep != drop
+                and keep_row is not None
+                and drop_row is not None
+                and keep_row["kind"] == "person"
+                and drop_row["kind"] == "person"
+            )
+            now = self._now()
             try:
                 with self.store._tx() as c:
-                    self.repo.merge_entities(c, int(keep), int(drop), self._now())
+                    self.repo.merge_entities(c, int(keep), int(drop), now)
+                    if is_person_merge and keep_row is not None and drop_row is not None:
+                        from .propagation import enqueue_person_calibration_tx, mark_insights_dirty_tx, sync_person_merge_tx
+
+                        keep_name = str(keep_row["canonical_name"])
+                        drop_name = str(drop_row["canonical_name"])
+                        drop_attrs = json.loads(drop_row["attrs"] or "{}") if drop_row["attrs"] else {}
+                        drop_note = str(drop_attrs.get("note") or "").strip() if isinstance(drop_attrs, dict) else ""
+                        batch, note_changed = sync_person_merge_tx(
+                            self.store, self.repo, c,
+                            keep_id=int(keep), keep_name=keep_name, drop_name=drop_name,
+                            drop_note=drop_note, actor=p.name, now=now,
+                            can_edit_sensitive=has_scope(p, "sensitive:edit"),
+                        )
+                        if note_changed:
+                            enqueue_person_calibration_tx(c, int(keep), to_iso(now))
+                            dirty_insights = mark_insights_dirty_tx(c, to_iso(now)) or bool(batch.get("batch_id"))
+                        elif batch.get("batch_id"):
+                            dirty_insights = True
+                        if batch.get("batch_id") or note_changed:
+                            propagation = {}
+                            if batch.get("batch_id"):
+                                propagation["batch"] = batch
+                            if note_changed:
+                                propagation["calibration_queued"] = True
             except ValueError as err:
                 raise InvalidInput(str(err)) from None
-        return {"kept": int(keep), "merged": int(drop)}
+            if note_changed and self.wake_organizer:
+                self.wake_organizer()
+            if dirty_insights and self.wake_insights:
+                self.wake_insights()
+            if is_person_merge and drop_name and keep_name:
+                from .propagation import is_safe_term, preview_term_propagation
+
+                if is_safe_term(drop_name):
+                    preview = preview_term_propagation(self.store, self, p, old_term=drop_name, new_term=keep_name)
+                    if preview["counts"]["total"] > 0:
+                        propagation = {**(propagation or {}), "suggestions": [preview]}
+        out: dict[str, Any] = {"kept": int(keep), "merged": int(drop)}
+        if propagation:
+            out["propagation"] = propagation
+        return out
 
     def duplicate_suspects(self, p: Principal) -> dict[str, Any]:
         """疑似重复的实体对(只提示,合并必须由用户确认)。"""

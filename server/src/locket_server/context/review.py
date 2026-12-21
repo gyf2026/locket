@@ -452,7 +452,7 @@ def people_directory(ctx: ContextService, p: Principal, offset: int) -> dict[str
     )
     clause, params = vis.clause("f")
     person_rows = ctx.repo.q(
-        "SELECT e.id, e.canonical_name, MAX(f.event_at) AS latest_at, COUNT(DISTINCT f.id) AS total"
+        "SELECT e.id, e.canonical_name, e.attrs, MAX(f.event_at) AS latest_at, COUNT(DISTINCT f.id) AS total"
         " FROM ctx_entities e JOIN ctx_fact_entities fe ON fe.entity_id = e.id"
         " JOIN ctx_facts f ON f.id = fe.fact_id"
         f" WHERE e.kind = 'person' AND e.status = 'active' AND f.state IN ('confirmed','done') AND {clause}"
@@ -468,9 +468,14 @@ def people_directory(ctx: ContextService, p: Principal, offset: int) -> dict[str
             " ORDER BY f.event_at DESC, f.id DESC LIMIT 50",
             [eid, *params],
         )
+        try:
+            attrs = json.loads(pr["attrs"] or "{}") if pr["attrs"] else {}
+        except (TypeError, ValueError):
+            attrs = {}
         people.append({
             "id": eid,
             "name": pr["canonical_name"],
+            "note": str(attrs.get("note") or "") if isinstance(attrs, dict) else "",
             "aliases": [a["alias"] for a in ctx.repo.aliases(eid) if a["confirmed"]],
             "latest_at": ctx._ts(pr["latest_at"]),
             "count": int(pr["total"]),
@@ -584,23 +589,44 @@ def sync_summary_edit(store: Store, c: sqlite3.Connection, mid: int, before: str
 
 def _sync_edited_summary(store: Store, c: sqlite3.Connection, sid: int, before: str, after: str,
                          actor: str, now: str) -> None:
+    from .propagation import replace_term_safe
+
     rows = c.execute(
-        "SELECT m.id,m.text FROM summary_segments l JOIN memories m ON m.id=l.memory_id"
+        "SELECT m.id,m.text,m.details FROM summary_segments l JOIN memories m ON m.id=l.memory_id"
         " WHERE l.segment_id=? AND m.edited_at IS NOT NULL", (sid,),
     ).fetchall()
-    for mid, text in rows:
+    for mid, text, det_raw in rows:
         change = _linked_change(before, after, [text])
         if not change:
             continue
         _, old, new = change
         snapshot = store._snapshot(c, mid)
+        det_without_polished = {
+            k: v for k, v in (snapshot["details"] or {}).items() if k != "polished_transcript"
+        }
         # Structured sections need a coordinated edit, not a text-only substitution.
-        if old in json.dumps(snapshot["details"], ensure_ascii=False):
+        if old in json.dumps(det_without_polished, ensure_ascii=False):
             continue
+        det_obj = json.loads(det_raw) if det_raw else None
+        if isinstance(det_obj, dict) and isinstance(det_obj.get("polished_transcript"), list):
+            new_blocks = []
+            for block in det_obj["polished_transcript"]:
+                if isinstance(block, dict) and isinstance(block.get("text"), str):
+                    sids = block.get("segment_ids")
+                    if (isinstance(sids, list) and sid in sids) or old in block["text"]:
+                        block = {**block, "text": replace_term_safe(block["text"], old, new)}
+                new_blocks.append(block)
+            det_obj = {**det_obj, "polished_transcript": new_blocks}
         c.execute("INSERT INTO memory_edits(memory_id,at,editor,reason,before_json) VALUES (?,?,?,'转写校对',?)",
                   (mid, now, actor, json.dumps(snapshot, ensure_ascii=False)))
-        c.execute("UPDATE memories SET text=?,edited_at=?,edited_by=? WHERE id=?",
-                  (text.replace(old, new, 1), now, actor, mid))
+        c.execute(
+            "UPDATE memories SET text=?,details=?,edited_at=?,edited_by=? WHERE id=?",
+            (
+                text.replace(old, new, 1),
+                json.dumps(det_obj, ensure_ascii=False) if det_obj else None,
+                now, actor, mid,
+            ),
+        )
         c.execute("DELETE FROM memory_vectors WHERE memory_id=?", (mid,))
         c.execute("DELETE FROM ctx_agent_memory_summaries WHERE memory_id=?", (mid,))
 
@@ -608,6 +634,12 @@ def _sync_edited_summary(store: Store, c: sqlite3.Connection, sid: int, before: 
 def decide_transcript(ctx: ContextService, p: Principal, *, review_id: int | None, segment_id: int | None,
                       action: str, reading: Any, expected: Any) -> dict[str, Any]:
     from ..service import InvalidInput
+    from .propagation import (
+        extract_changed_pair,
+        is_safe_term,
+        mark_insights_dirty_tx,
+        preview_term_propagation,
+    )
     from .service import NotFound
 
     ctx._require_admin(p)
@@ -615,6 +647,10 @@ def decide_transcript(ctx: ContextService, p: Principal, *, review_id: int | Non
         raise InvalidInput("reading 应为文本")
     if action not in ("accept", "reject", "edit"):
         raise InvalidInput("无效的转写校对操作")
+    changed_text = False
+    dirty_insights = False
+    old_word = ""
+    new_word = ""
     with ctx.store._tx() as c:
         review = c.execute("SELECT * FROM ctx_transcript_reviews WHERE id = ?", (review_id,)).fetchone()
         if action != "edit":
@@ -631,6 +667,7 @@ def decide_transcript(ctx: ContextService, p: Principal, *, review_id: int | Non
         if (action == "accept" and review["before"] != before) or (action == "edit" and expected != before):
             raise InvalidInput("转写已更新，请刷新后再修改。")
         after = None
+        now = to_iso(ctx._now())
         if action != "reject":
             after = ctx._clean(reading if reading is not None else review["proposed"] if review else "",
                                max(4000, len(original) + 500), "reading")
@@ -639,12 +676,30 @@ def decide_transcript(ctx: ContextService, p: Principal, *, review_id: int | Non
                 " DO UPDATE SET reading = excluded.reading", (segment_id, after),
             )
             if after != before:
+                changed_text = True
                 ctx.store.queue_segment_refresh(c, [segment_id])
-                _sync_edited_summary(ctx.store, c, segment_id, before, after, p.name, to_iso(ctx._now()))
+                _sync_edited_summary(ctx.store, c, segment_id, before, after, p.name, now)
+                # If linked memory was manually edited, queue_segment_refresh skips it; still re-queue voice material.
+                if c.execute(
+                    "SELECT 1 FROM summary_segments l JOIN memories m ON m.id = l.memory_id"
+                    " WHERE l.segment_id = ? AND m.edited_at IS NOT NULL LIMIT 1",
+                    (segment_id,),
+                ).fetchone():
+                    c.execute(
+                        "UPDATE ctx_materials SET organize_state='pending', organize_error=NULL"
+                        " WHERE source_type='voice' AND id IN ("
+                        "   SELECT DISTINCT material_id FROM ctx_voice_segments WHERE segment_id = ?"
+                        " ) AND id NOT IN (SELECT material_id FROM ctx_material_ignores)",
+                        (segment_id,),
+                    )
+                dirty_insights = mark_insights_dirty_tx(c, now)
         status = "rejected" if action == "reject" else "accepted"
-        now = to_iso(ctx._now())
         if action == "edit":
             old_word, new_word = _changed_words(before, after or before)
+            if not is_safe_term(old_word):
+                pair = extract_changed_pair(before, after or before)
+                if pair:
+                    old_word, new_word = pair
             c.execute(
                 "UPDATE ctx_transcript_reviews SET status = 'rejected', after = ?, actor = ?, at = ?"
                 " WHERE segment_id = ? AND status = 'pending'", (after, p.name, now, segment_id),
@@ -655,9 +710,32 @@ def decide_transcript(ctx: ContextService, p: Principal, *, review_id: int | Non
                 (segment_id, original, before, after, old_word, new_word, status, after, p.name, now),
             )
         else:
+            if action == "accept" and review:
+                old_word = str(review["old_word"] or "")
+                new_word = str(review["new_word"] or "")
+                if not is_safe_term(old_word):
+                    pair = extract_changed_pair(before, after or before)
+                    if pair:
+                        old_word, new_word = pair
             c.execute("UPDATE ctx_transcript_reviews SET status = ?, after = ?, actor = ?, at = ? WHERE id = ?",
                       (status, after, p.name, now, review_id))
-    return {"segment_id": segment_id, "reading": after if after is not None else before, "status": status}
+    if changed_text:
+        if ctx.wake_organizer:
+            ctx.wake_organizer()
+        if dirty_insights and ctx.wake_insights:
+            ctx.wake_insights()
+    result: dict[str, Any] = {
+        "segment_id": segment_id,
+        "reading": after if after is not None else before,
+        "status": status,
+    }
+    if changed_text and old_word and new_word and is_safe_term(old_word):
+        preview = preview_term_propagation(
+            ctx.store, ctx, p, old_term=old_word, new_term=new_word, exclude_segment_id=segment_id,
+        )
+        if preview["counts"]["total"] > 0:
+            result["propagation"] = {"suggestions": [preview]}
+    return result
 
 
 def decide_project(ctx: ContextService, p: Principal, review_id: int, action: str) -> dict[str, Any]:

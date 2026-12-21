@@ -38,7 +38,9 @@ import { JOURNAL_NAV_HASH, navigateTo } from "../router";
 import { FactSharing } from "../console/AgentAccess";
 import { useJournalNav } from "./JournalNavContext";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
+import { PropagationBar } from "./PropagationBar";
 import { factDisplayText, factMemoryKind, memoryTone } from "./journalContent";
+import type { PropagationInfo } from "../lib/types";
 
 export interface ContextViewProps {
   params?: URLSearchParams;
@@ -469,6 +471,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   const [editSensitive, setEditSensitive] = useState(false);
   const [editReason, setEditReason] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  const [propagation, setPropagation] = useState<PropagationInfo | null>(null);
+  const [propExcludeFactId, setPropExcludeFactId] = useState<number | undefined>(undefined);
 
   // ---- Handoff tab state ----
   const [projects, setProjects] = useState<EntityBrief[]>([]);
@@ -1024,7 +1028,7 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
   const saveEditFact = async (fact: FactHit) => {
     setSavingEdit(true);
     try {
-      await apiPost("/api/admin/context/fact/update", {
+      const res = await apiPost<{ propagation?: PropagationInfo }>("/api/admin/context/fact/update", {
         fact_id: fact.id,
         statement: editStatement.trim() || undefined,
         person_name: fact.type === "note" && fact.entities.filter((entity) => entity.kind === "person").length === 1
@@ -1035,6 +1039,8 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
         reason: editReason.trim(),
       });
       setEditingFactId(null);
+      setPropagation(res.propagation ?? null);
+      setPropExcludeFactId(res.propagation ? fact.id : undefined);
       toast(t("事实已更新"));
       invalidateFactCache(fact.id);
       if (tab === "handoff" && selectedProjectId) await loadHandoff(selectedProjectId, true);
@@ -1110,8 +1116,12 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     if (!alias.trim() || busyEntityIds.has(entityId)) return;
     setBusyEntityIds((prev) => new Set(prev).add(entityId));
     try {
-      await apiPost("/api/admin/context/entity/alias", { entity_id: entityId, alias: alias.trim() });
+      const res = await apiPost<{ propagation?: PropagationInfo }>("/api/admin/context/entity/alias", { entity_id: entityId, alias: alias.trim() });
       setAliasInputs((prev) => ({ ...prev, [entityId]: "" }));
+      if (res.propagation) {
+        setPropagation(res.propagation);
+        setPropExcludeFactId(undefined);
+      }
       toast(t("别名已确认"));
       await loadEntities(entitiesQueryRef.current, true);
     } catch (err) {
@@ -1140,12 +1150,16 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     }
     setBusyEntityIds((prev) => new Set(prev).add(entityId));
     try {
-      await apiPost("/api/admin/context/entity/update", {
+      const res = await apiPost<{ propagation?: PropagationInfo }>("/api/admin/context/entity/update", {
         entity_id: entityId,
         name: editEntityName.trim(),
         attrs,
       });
       setEditingEntityId(null);
+      if (res.propagation) {
+        setPropagation(res.propagation);
+        setPropExcludeFactId(undefined);
+      }
       toast(t("对象已更新"));
       await loadEntities(entitiesQueryRef.current, true);
     } catch (err) {
@@ -1166,7 +1180,11 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
     if (!ok) return;
     setBusyEntityIds((prev) => { const n = new Set(prev); n.add(keepId); n.add(dropId); return n; });
     try {
-      await apiPost("/api/admin/context/entity/merge", { keep: keepId, drop: dropId });
+      const res = await apiPost<{ propagation?: PropagationInfo }>("/api/admin/context/entity/merge", { keep: keepId, drop: dropId });
+      if (res.propagation) {
+        setPropagation(res.propagation);
+        setPropExcludeFactId(undefined);
+      }
       toast(t("已合并对象"));
       await loadEntities(entitiesQueryRef.current, true);
     } catch (err) {
@@ -1493,6 +1511,17 @@ export function ContextView({ params, refreshSignal = 0 }: ContextViewProps) {
       </div>
 
       <MaterialFailures context refreshSignal={refreshSignal} />
+
+      <PropagationBar
+        info={propagation}
+        excludeFactId={propExcludeFactId}
+        onDismiss={() => setPropagation(null)}
+        onChanged={() => {
+          if (tab === "handoff" && selectedProjectId) void loadHandoff(selectedProjectId, true);
+          else if (tab === "entities") void loadEntities(entitiesQueryRef.current, true);
+          else void loadFacts(factsQueryRef.current, "", false, true);
+        }}
+      />
 
       {tab === "facts" && (
         <div role="tabpanel" className="space-y-3">

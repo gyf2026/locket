@@ -816,10 +816,54 @@ class Summarizer:
                 "读音候选（转写写法 → 可能的名称）\n"
                 + "\n".join(f"{written} → {name}" for written, name in candidates[:8]),
             )
+        person_notes = self._matching_person_notes(window, joined)
+        if person_notes:
+            sections.append(
+                "已知人物备注\n"
+                + "\n".join(f"- {name}（{note}）" for name, note in person_notes),
+            )
         if sections:
             sections.append("转写\n" + transcript)
             return "\n\n".join(sections)
         return transcript
+
+    def _matching_person_notes(self, window: list[Segment], joined: str) -> list[tuple[str, str]]:
+        """Collect concise notes for active people mentioned in this window."""
+        try:
+            rows = self.store._query(
+                "SELECT e.id, e.canonical_name, e.attrs FROM ctx_entities e"
+                " WHERE e.kind = 'person' AND e.status = 'active' AND e.attrs LIKE '%note%' LIMIT 100",
+            )
+            alias_rows = self.store._query(
+                "SELECT entity_id, alias FROM ctx_aliases WHERE confirmed = 1",
+            )
+        except Exception:
+            return []
+        if not rows:
+            return []
+        aliases_by_id: dict[int, list[str]] = {}
+        for eid, alias in alias_rows:
+            aliases_by_id.setdefault(int(eid), []).append(str(alias))
+        speakers = {
+            s.speaker_label[7:]
+            for s in window
+            if isinstance(s.speaker_label, str) and s.speaker_label.startswith("person:")
+        }
+        out: list[tuple[str, str]] = []
+        for eid, canonical, attrs_raw in rows:
+            try:
+                attrs = json.loads(attrs_raw or "{}")
+            except (TypeError, ValueError):
+                continue
+            note = str(attrs.get("note") or "").strip() if isinstance(attrs, dict) else ""
+            if not note:
+                continue
+            names = [str(canonical), *aliases_by_id.get(int(eid), [])]
+            if any(nm and (nm in speakers or nm in joined) for nm in names):
+                out.append((str(canonical), note[:80]))
+            if len(out) >= 8:
+                break
+        return out
 
     # ---- 画像 ----
 

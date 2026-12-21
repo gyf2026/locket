@@ -7,6 +7,7 @@ from typing import Any
 
 from ..service import InvalidInput, MemoryService
 from ..store import Principal
+from .propagation import apply_term_propagation, preview_term_propagation, undo_propagation_batch
 from .review import decide_project, decide_transcript, delete_person, people_directory, reject_selected, review_queue
 
 Handler = Callable[[Principal, dict[str, Any]], Any]
@@ -118,6 +119,28 @@ def context_routes(service: MemoryService) -> list[tuple[str, str, Handler]]:
         ("POST", "/context/entity/update", lambda p, b: c.update_entity(
             p, _need(b, "entity_id"), name=b.get("name"), attrs=b.get("attrs"))),
         ("POST", "/context/entity/merge", lambda p, b: c.merge_entities(p, _need(b, "keep"), _need(b, "drop"))),
+        ("POST", "/context/propagation/preview", lambda p, b: preview_term_propagation(
+            c.store, c, p,
+            old_term=str(b.get("old_term") or ""),
+            new_term=str(b.get("new_term") or ""),
+            exclude_memory_id=str(b.get("exclude_memory_id") or "") or None,
+            exclude_fact_id=_i(b, "exclude_fact_id"),
+            exclude_segment_id=_i(b, "exclude_segment_id"),
+        )),
+        ("POST", "/context/propagation/apply", lambda p, b: apply_term_propagation(
+            c.store, c, p,
+            old_term=str(b.get("old_term") or ""),
+            new_term=str(b.get("new_term") or ""),
+            include_human_edited=_flag(b, "include_human_edited"),
+            scopes=_csv(b, "scopes"),
+            exclude_memory_id=str(b.get("exclude_memory_id") or "") or None,
+            exclude_fact_id=_i(b, "exclude_fact_id"),
+            exclude_segment_id=_i(b, "exclude_segment_id"),
+            reason=str(b.get("reason") or ""),
+        )),
+        ("POST", "/context/propagation/undo", lambda p, b: undo_propagation_batch(
+            c.store, c, p, batch_id=str(b.get("batch_id") or ""),
+        )),
         ("POST", "/context/feedback", lambda p, b: c.mark_feedback(p, _need(b, "query_id"), str(b.get("verdict") or ""))),
         ("POST", "/context/report", lambda p, b: c.report(
             p, items=b.get("items"), text=str(b.get("text") or ""), occurred_at=b.get("occurred_at") or None,

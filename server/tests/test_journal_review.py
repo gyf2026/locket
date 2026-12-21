@@ -374,7 +374,7 @@ def test_people_clustering_and_delete_misidentified_person(svc):
 
     merged_people = people_directory(svc, owner, 0)["people"]
     assert [(p["id"], p["name"], p["count"]) for p in merged_people] == [(zhang_id, "张三丰", 3)]
-    assert set(merged_people[0]["aliases"]) == {"张工", "三哥"}
+    assert set(merged_people[0]["aliases"]) == {"张三", "张工", "三哥"}
 
 
 def test_sequential_progress_no_false_conflict_and_auto_supersede(svc):

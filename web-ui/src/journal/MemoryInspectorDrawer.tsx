@@ -1,4 +1,5 @@
 import { TranscriptReading } from "./TranscriptReading";
+import { PropagationBar } from "./PropagationBar";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { CheckSquare, History, Loader2, MessageSquareText, Pencil, RotateCcw, Sparkles, UserCheck } from "lucide-react";
 import { AudioPlayer } from "../components/AudioPlayer";
@@ -12,7 +13,7 @@ import { useToast } from "../components/Toast";
 import { useI18n } from "../i18n";
 import { apiGet, apiPost } from "../lib/api";
 import { editorName, fmtClock, fmtTime, kindLabel, speakerName, splitLines, splitTags } from "../lib/format";
-import type { ConversationResponse, MemoryDetails, MemoryEditEntry, MemoryItem } from "../lib/types";
+import type { ConversationResponse, MemoryDetails, MemoryEditEntry, MemoryItem, PropagationInfo } from "../lib/types";
 
 export type InspectorTab = "transcript" | "correct" | "edit" | "history";
 
@@ -81,6 +82,7 @@ export function MemoryInspectorDrawer({
   const [historyError, setHistoryError] = useState(false);
   const [historyEntries, setHistoryEntries] = useState<MemoryEditEntry[]>([]);
   const [revertingId, setRevertingId] = useState<number | null>(null);
+  const [propagation, setPropagation] = useState<PropagationInfo | null>(null);
   const confirmingCloseRef = useRef(false);
 
   // 关闭前确认未保存的修改
@@ -155,6 +157,7 @@ export function MemoryInspectorDrawer({
     setSpeakerPerson("");
     setAlsoEnroll(false);
     setSpeakerUpdatedBanner(false);
+    setPropagation(null);
     setMemoryDetails(item?.details);
     setTranscriptView((item?.details?.polished_transcript?.length ?? 0) > 0 ? "polished" : "raw");
   }, [itemId]);
@@ -341,6 +344,7 @@ export function MemoryInspectorDrawer({
       });
       toast(t("已纠正"));
       setCorrectNote("");
+      setPropagation(updated.propagation ?? null);
       onUpdated(updated);
       setSyncVersion((v) => v + 1);
     } catch (err) {
@@ -374,6 +378,7 @@ export function MemoryInspectorDrawer({
     try {
       const updated = await apiPost<MemoryItem>("/api/admin/memories/update", payload);
       toast(t("已保存,可以在修改历史里恢复"));
+      setPropagation(updated.propagation ?? null);
       onUpdated(updated);
       setSyncVersion((v) => v + 1);
     } catch (err) {
@@ -463,6 +468,18 @@ export function MemoryInspectorDrawer({
     >
       {item && (
         <div className="space-y-4">
+          <PropagationBar
+            info={propagation}
+            excludeMemoryId={item.id}
+            onDismiss={() => setPropagation(null)}
+            onChanged={() => {
+              void apiGet<{ items: MemoryItem[] }>(`/api/admin/items?${new URLSearchParams({ ids: item.id })}`)
+                .then((res) => { if (currentItemId.current === item.id && res.items[0]) onUpdated(res.items[0]); })
+                .catch(() => {});
+              if (activeTab === "transcript" && hasTranscript) void loadTranscript(item.id);
+              if (activeTab === "history") void loadHistory(item.id);
+            }}
+          />
           {singleSegment ? <div className="space-y-3">
             <TranscriptReading key={item.id} segment={item} />
             {item.has_audio && <AudioPlayer segmentId={item.id} />}

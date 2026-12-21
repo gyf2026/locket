@@ -18,7 +18,9 @@ import { fmtTime } from "../lib/format";
 import { navigateTo } from "../router";
 import { FactEvidenceInline } from "./FactEvidenceInline";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
+import { PropagationBar } from "./PropagationBar";
 import { factMemoryKind, memoryTone, factDisplayText } from "./journalContent";
+import type { PropagationInfo } from "../lib/types";
 
 type Source = { source_type: string; source_client: string };
 type ConflictTarget = {
@@ -74,6 +76,7 @@ type Project = {
 type PersonGroup = {
   id: number;
   name: string;
+  note?: string;
   aliases?: string[];
   latest_at: string;
   count: number;
@@ -497,29 +500,48 @@ function ReviewPagination({ offset, hasMore, busy = false, setOffset }: {
 }
 
 function EditPersonDialog({ person, onClose, onSaved }: {
-  person: PersonGroup; onClose: () => void; onSaved: () => void;
+  person: PersonGroup; onClose: () => void; onSaved: (propagation?: PropagationInfo | null) => void;
 }) {
   const { t } = useI18n();
   const { toast, showError } = useToast();
   const [name, setName] = useState(person.name);
   const [alias, setAlias] = useState("");
+  const [note, setNote] = useState(person.note ?? "");
   const [saving, setSaving] = useState(false);
   const trimmedName = name.trim();
   const trimmedAlias = alias.trim();
-  const changed = (Boolean(trimmedName) && trimmedName !== person.name) || Boolean(trimmedAlias);
+  const trimmedNote = note.trim();
+  const nameChanged = Boolean(trimmedName) && trimmedName !== person.name;
+  const noteChanged = trimmedNote !== (person.note ?? "").trim();
+  const changed = nameChanged || Boolean(trimmedAlias) || noteChanged;
 
   async function save() {
     if (!trimmedName || !changed || saving) return;
     setSaving(true);
     try {
-      if (trimmedName !== person.name) {
-        await apiPost("/api/admin/context/entity/update", { entity_id: person.id, name: trimmedName });
+      let mergedProp: PropagationInfo | null = null;
+      if (nameChanged || noteChanged) {
+        const res = await apiPost<{ propagation?: PropagationInfo }>("/api/admin/context/entity/update", {
+          entity_id: person.id,
+          name: nameChanged ? trimmedName : undefined,
+          attrs: noteChanged ? { note: trimmedNote } : undefined,
+        });
+        if (res.propagation) mergedProp = res.propagation;
       }
       if (trimmedAlias) {
-        await apiPost("/api/admin/context/entity/alias", { entity_id: person.id, alias: trimmedAlias });
+        const res = await apiPost<{ propagation?: PropagationInfo }>("/api/admin/context/entity/alias", {
+          entity_id: person.id,
+          alias: trimmedAlias,
+        });
+        if (res.propagation?.suggestions?.length) {
+          mergedProp = {
+            ...mergedProp,
+            suggestions: [...(mergedProp?.suggestions ?? []), ...res.propagation.suggestions],
+          };
+        }
       }
       toast(t("人物信息已更新"));
-      onSaved();
+      onSaved(mergedProp);
     } catch (err) {
       showError(err);
       setSaving(false);
@@ -545,13 +567,18 @@ function EditPersonDialog({ person, onClose, onSaved }: {
           <input className="lk-input mt-1 block w-full" value={alias} onChange={(e) => setAlias(e.target.value)}
             placeholder={t("例如常用称呼或英文名")} maxLength={60} disabled={saving} />
         </label>
+        <label className="block text-sm">
+          {t("备注（可选）")}
+          <textarea className="lk-input mt-1 block w-full" rows={2} value={note} onChange={(e) => setNote(e.target.value)}
+            placeholder={t("例如：我的声乐老师、前同事、项目负责人")} maxLength={300} disabled={saving} />
+        </label>
       </form>
     </Modal>
   );
 }
 
 function MergePersonDialog({ person, others, onClose, onMerged }: {
-  person: PersonGroup; others: PersonGroup[]; onClose: () => void; onMerged: () => void;
+  person: PersonGroup; others: PersonGroup[]; onClose: () => void; onMerged: (propagation?: PropagationInfo | null) => void;
 }) {
   const { t } = useI18n();
   const { toast, showError } = useToast();
@@ -562,9 +589,12 @@ function MergePersonDialog({ person, others, onClose, onMerged }: {
     if (!keepId || saving) return;
     setSaving(true);
     try {
-      await apiPost("/api/admin/context/entity/merge", { keep: Number(keepId), drop: person.id });
+      const res = await apiPost<{ propagation?: PropagationInfo }>("/api/admin/context/entity/merge", {
+        keep: Number(keepId),
+        drop: person.id,
+      });
       toast(t("人物已合并"));
-      onMerged();
+      onMerged(res.propagation ?? null);
     } catch (err) {
       showError(err);
       setSaving(false);
@@ -608,6 +638,7 @@ export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [editingPerson, setEditingPerson] = useState<PersonGroup | null>(null);
   const [mergingPerson, setMergingPerson] = useState<PersonGroup | null>(null);
+  const [propagation, setPropagation] = useState<PropagationInfo | null>(null);
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [openFacts, setOpenFacts] = useState<Record<number, boolean>>({});
   const offsetRef = useRef(offset);
@@ -650,6 +681,7 @@ export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
     .filter((person) => person.facts.length > 0);
   return <div className="space-y-5">
     <h1 className="font-editorial border-b border-[var(--border-hairline)] pb-4 text-2xl font-semibold">{t("人物")}</h1>
+    <PropagationBar info={propagation} onDismiss={() => setPropagation(null)} onChanged={() => setRetry((n) => n + 1)} />
     {failed ? <Banner tone="warn" actions={<Button onClick={() => setRetry(retry + 1)}>{t("重试")}</Button>}>
       {t("人物记录加载失败。")}
     </Banner> : !data ? <SkeletonList count={2} /> :
@@ -679,7 +711,10 @@ export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
                 <span className="text-xs font-normal text-[var(--text-muted)]">{person.aliases.join("、")}</span>
               )}
             </span>}
-            subtitle={t("最近记录：{0}", fmtTime(person.latest_at, lang))}
+            subtitle={<span>
+              {t("最近记录：{0}", fmtTime(person.latest_at, lang))}
+              {person.note ? <span className="ml-2 text-[var(--text-primary)]">{person.note}</span> : null}
+            </span>}
             actions={<>
               <Button size="sm" variant="ghost" onClick={() => setEditingPerson(person)}>
                 <Pencil className="h-3.5 w-3.5" aria-hidden="true" />{t("修改")}
@@ -730,12 +765,20 @@ export function JournalPeople({ refreshSignal }: { refreshSignal: number }) {
       </div><ReviewPagination offset={offset} hasMore={data.has_more} setOffset={setOffset} /></>}
     {editingPerson && (
       <EditPersonDialog person={editingPerson} onClose={() => setEditingPerson(null)}
-        onSaved={() => { setEditingPerson(null); setRetry((n) => n + 1); }} />
+        onSaved={(prop) => {
+          setEditingPerson(null);
+          if (prop) setPropagation(prop);
+          setRetry((n) => n + 1);
+        }} />
     )}
     {mergingPerson && (
       <MergePersonDialog person={mergingPerson} others={clustered.filter((p) => p.id !== mergingPerson.id)}
         onClose={() => setMergingPerson(null)}
-        onMerged={() => { setMergingPerson(null); setRetry((n) => n + 1); }} />
+        onMerged={(prop) => {
+          setMergingPerson(null);
+          if (prop) setPropagation(prop);
+          setRetry((n) => n + 1);
+        }} />
     )}
   </div>;
 }

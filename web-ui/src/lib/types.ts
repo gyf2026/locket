@@ -438,6 +438,51 @@ export interface MemoryItem {
   needs_refresh?: boolean;
   heard_by?: string[];
   has_audio?: boolean;
+  propagation?: PropagationInfo;
+}
+
+export interface PropagationSample {
+  kind: "fact" | "memory" | "segment" | "insight" | string;
+  id: string | number;
+  title?: string;
+  before: string;
+  after: string;
+  human_edited: boolean;
+}
+
+export interface PropagationSuggestion {
+  old_term: string;
+  new_term: string;
+  counts: {
+    memories: number;
+    facts: number;
+    segments: number;
+    insights: number;
+    total: number;
+    human_edited_total: number;
+  };
+  samples: PropagationSample[];
+}
+
+export interface PropagationBatchResult {
+  batch_id: string | null;
+  old_term?: string;
+  new_term?: string;
+  updated: {
+    memories?: number;
+    facts?: number;
+    segments?: number;
+    insights?: number;
+    voice_samples?: number;
+    total: number;
+  };
+  skipped_human_edited?: number;
+}
+
+export interface PropagationInfo {
+  batch?: PropagationBatchResult;
+  suggestions?: PropagationSuggestion[];
+  calibration_queued?: boolean;
 }
 
 export interface MemoryEditEntry {

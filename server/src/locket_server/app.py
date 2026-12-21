@@ -458,6 +458,9 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     context_wake = asyncio.Event()
     summary_wake = asyncio.Event()
     review_wake = asyncio.Event()
+    insights_wake = asyncio.Event()
+    context_retry_handle: asyncio.TimerHandle | None = None
+    insights_retry_handle: asyncio.TimerHandle | None = None
     last_pending = None
 
     async def beat() -> None:
@@ -511,12 +514,40 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         if result["summaries"]:
             log.info("整理完成: 新摘要 %s 条", result["summaries"])
 
+    def _schedule_context_retry(delay_s: int) -> None:
+        nonlocal context_retry_handle
+        if context_retry_handle is not None:
+            context_retry_handle.cancel()
+        loop = asyncio.get_running_loop()
+
+        def _fire() -> None:
+            nonlocal context_retry_handle
+            context_retry_handle = None
+            context_wake.set()
+
+        context_retry_handle = loop.call_later(max(1, delay_s), _fire)
+
+    def _schedule_insights_retry(delay_s: int) -> None:
+        nonlocal insights_retry_handle
+        if insights_retry_handle is not None:
+            insights_retry_handle.cancel()
+        loop = asyncio.get_running_loop()
+
+        def _fire() -> None:
+            nonlocal insights_retry_handle
+            insights_retry_handle = None
+            insights_wake.set()
+
+        insights_retry_handle = loop.call_later(max(1, delay_s), _fire)
+
     async def organize_context() -> None:
         if rt.context_organizer is not None:
             await database(sync_voice_memories, rt.service.context)
             ctx_res = await database(rt.context_organizer.tick, utcnow())
             if ctx_res.get("organized") or ctx_res.get("failed"):
                 context_wake.set()
+            elif ctx_res.get("calibration_retry_s"):
+                _schedule_context_retry(int(ctx_res["calibration_retry_s"]))
             if ctx_res.get("organized"):
                 log.info("上下文整理完成: %s 条材料", ctx_res["organized"])
 
@@ -539,6 +570,8 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             res = await database(rt.proactive_insights.run_once)
             if res.get("ran"):
                 log.info("全局主动洞察更新完成: %s 条", res.get("generated", 0))
+            elif res.get("skipped") == "debounce":
+                _schedule_insights_retry(int(res.get("retry_after_s") or 21))
 
     async def review_journal() -> None:
         if profiles := await database(rt.summarizer.review_tick, utcnow()):
@@ -609,6 +642,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         rt.admin.preparation.recover_startup()
         loop = asyncio.get_running_loop()
         rt.service.context.wake_organizer = lambda: loop.call_soon_threadsafe(context_wake.set)
+        rt.service.context.wake_insights = lambda: loop.call_soon_threadsafe(insights_wake.set)
         rt.summarizer.wake_history = lambda: loop.call_soon_threadsafe(summary_wake.set)
 
         def periodic(seconds, fn, name, wake=None):
@@ -628,7 +662,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             periodic(interval, organize_context, "context", context_wake),
             periodic(interval, organize_work, "work"),
             periodic(900, review_projects, "project-review"),
-            periodic(900, run_proactive_insights, "proactive-insights"),
+            periodic(900, run_proactive_insights, "proactive-insights", insights_wake),
             periodic(5, match_history, "voice-history"),
             periodic(60, release_idle, "release-idle"),
             periodic(60, review_journal, "review-journal", review_wake),
@@ -651,7 +685,12 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
             finally:
                 try:
                     rt.service.context.wake_organizer = None
+                    rt.service.context.wake_insights = None
                     rt.summarizer.wake_history = None
+                    if context_retry_handle is not None:
+                        context_retry_handle.cancel()
+                    if insights_retry_handle is not None:
+                        insights_retry_handle.cancel()
                     await _shutdown(rt, sources, tasks, plugins=rt.registry.all())
                 except BaseException:
                     raise

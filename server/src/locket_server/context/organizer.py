@@ -177,6 +177,14 @@ class ContextOrganizer:
                 guidance = self.rules.get("project_guidance", DEFAULT_CONTEXT_RULES["project_guidance"])
                 if organize_project_summaries(self.ctx.store, self._chat, at, guidance) and self.ctx.wake_organizer:
                     self.ctx.wake_organizer()
+                from .propagation import pending_person_calibration_wait_s, run_person_calibrations
+
+                calibrated = run_person_calibrations(self.ctx, self._chat, at)
+                if calibrated:
+                    result["calibrated_people"] = calibrated
+                cal_wait = pending_person_calibration_wait_s(self.ctx.store, at)
+                if cal_wait is not None:
+                    result["calibration_retry_s"] = max(1, int(cal_wait) + 1)
             return result
         finally:
             self.lock.release()
@@ -471,8 +479,17 @@ class ContextOrganizer:
                     al_txt += f" [repo: {repo}]"
                 if topics := topic_map.get(e["id"]):
                     al_txt += " [主题: " + json.dumps(topics, ensure_ascii=False) + "]"
-            elif json.loads(e["attrs"] or "{}").get("not_person"):
-                al_txt += " [非人物]"
+            else:
+                try:
+                    attrs_obj = json.loads(e["attrs"] or "{}") if e["attrs"] else {}
+                except (TypeError, ValueError):
+                    attrs_obj = {}
+                if isinstance(attrs_obj, dict):
+                    if attrs_obj.get("not_person"):
+                        al_txt += " [非人物]"
+                    person_note = str(attrs_obj.get("note") or "").strip()
+                    if person_note:
+                        al_txt += f" [备注: {person_note[:80]}]"
             context = f" · {e['context'][:80]}" if e["context"] else ""
             lines.append(f"- #{e['id']} {e['canonical_name']} ({e['kind']}){al_txt}{context}")
         block = "已有活跃对象:\n" + "\n".join(lines) + "\n\n" + fact_feedback(self.ctx.store)

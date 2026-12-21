@@ -341,13 +341,18 @@ class ProactiveInsightAnalyzer:
                 (since_14d,),
             ).fetchall()
             for r in sum_rows:
-                tag = add_memory(int(r["id"]), str(r["edited_at"] or r["created_at"]))
+                title_s = sanitize_text(str(r["title"] or ""))[0][:80]
+                text_s = sanitize_text(str(r["text"]))[0][:360]
+                tag = add_memory(
+                    int(r["id"]),
+                    f"{r['edited_at'] or r['created_at']}:{_digest(title_s + ':' + text_s)[:8]}",
+                )
                 voice_items.append({
                     "ref": tag,
                     "type": r["kind"],
                     "at": fmt_date(r["created_at"]),
-                    "title": sanitize_text(str(r["title"] or ""))[0][:80],
-                    "text": sanitize_text(str(r["text"]))[0][:360],
+                    "title": title_s,
+                    "text": text_s,
                 })
             seg_rows = c.execute(
                 "SELECT s.id, s.started_at, s.speaker, s.speaker_label,"
@@ -361,11 +366,14 @@ class ProactiveInsightAnalyzer:
                 text = str(r["content"] or "").strip()
                 if len(text) < 4:
                     continue
-                tag = add_segment(int(r["id"]), str(r["started_at"]))
                 spk = "我" if r["speaker"] == "me" else (
                     r["speaker_label"].partition(":")[2]
                     if (r["speaker_label"] or "").startswith("person:")
                     else ("他人" if r["speaker"] == "other" else "说话人")
+                )
+                tag = add_segment(
+                    int(r["id"]),
+                    f"{r['started_at']}:{_digest(spk + ':' + text)[:8]}",
                 )
                 voice_items.append({
                     "ref": tag,
@@ -374,6 +382,38 @@ class ProactiveInsightAnalyzer:
                     "speaker": spk,
                     "text": sanitize_text(text)[0][:200],
                 })
+
+            # 4.5 People notes & confirmed aliases (does not count as has_data by itself)
+            people_notes: list[dict[str, Any]] = []
+            try:
+                p_rows = c.execute(
+                    "SELECT id, canonical_name, attrs, updated_at FROM ctx_entities"
+                    " WHERE kind = 'person' AND status = 'active'"
+                    " ORDER BY updated_at DESC, id DESC LIMIT 20",
+                ).fetchall()
+                alias_map: dict[int, list[str]] = {}
+                for ar in c.execute("SELECT entity_id, alias FROM ctx_aliases WHERE confirmed = 1").fetchall():
+                    alias_map.setdefault(int(ar[0]), []).append(str(ar[1]))
+                for pr in p_rows:
+                    eid = int(pr["id"])
+                    try:
+                        pattrs = json.loads(pr["attrs"] or "{}") if pr["attrs"] else {}
+                    except (TypeError, ValueError):
+                        pattrs = {}
+                    note = str(pattrs.get("note") or "").strip() if isinstance(pattrs, dict) else ""
+                    aliases = alias_map.get(eid, [])[:6]
+                    if not note and not aliases:
+                        continue
+                    pname = str(pr["canonical_name"])
+                    entry: dict[str, Any] = {"name": pname}
+                    if aliases:
+                        entry["aliases"] = aliases
+                    if note:
+                        entry["note"] = sanitize_text(note)[0][:180]
+                    people_notes.append(entry)
+                    fp_parts.append(f"P{eid}:{pr['updated_at']}:{_digest(pname + ':' + note + ':' + ','.join(aliases))[:8]}")
+            except Exception:
+                pass
 
             # 5. Previous proactive insights so LLM avoids duplicates
             prev_rows = c.execute(
@@ -398,6 +438,7 @@ class ProactiveInsightAnalyzer:
             "todos": todo_items,
             "projects": grouped_projects,
             "voice_and_conversations": voice_items,
+            "people_notes": people_notes,
             "previous_insights": prev_items,
         }
         fp_parts.sort()
@@ -423,6 +464,8 @@ class ProactiveInsightAnalyzer:
                     biggest[1].pop()
                 else:
                     payload["projects"].pop(biggest[0])
+            elif payload.get("people_notes"):
+                payload["people_notes"].pop()
             elif payload.get("previous_insights"):
                 payload["previous_insights"].pop()
             else:
@@ -439,10 +482,37 @@ class ProactiveInsightAnalyzer:
         if not self._lock.acquire(blocking=False):
             return {"ran": False, "skipped": "busy", "generated": 0}
         try:
+            from .context.propagation import clear_insights_dirty_tx, get_insights_dirty
+
             now = self._now()
             now_iso = to_iso(now)
             info = self.last_run_info()
-            if not force and info["ran_at"]:
+            dirty_at = get_insights_dirty(self.store) if not force else None
+            if not force and dirty_at:
+                try:
+                    dirty_age = (now - from_iso(dirty_at)).total_seconds()
+                    if dirty_age < 20:
+                        return {
+                            "ran": False,
+                            "skipped": "debounce",
+                            "retry_after_s": max(1, int(20 - dirty_age) + 1),
+                            "generated": 0,
+                        }
+                except (TypeError, ValueError):
+                    pass
+                if info["ran_at"]:
+                    try:
+                        elapsed = (now - from_iso(info["ran_at"])).total_seconds()
+                        if elapsed < 60:
+                            return {
+                                "ran": False,
+                                "skipped": "debounce",
+                                "retry_after_s": max(1, int(60 - elapsed) + 1),
+                                "generated": 0,
+                            }
+                    except (TypeError, ValueError):
+                        pass
+            elif not force and info["ran_at"]:
                 try:
                     last_dt = from_iso(info["ran_at"])
                     if (now - last_dt).total_seconds() < INSIGHTS_INTERVAL_S:
@@ -452,10 +522,13 @@ class ProactiveInsightAnalyzer:
 
             payload, fingerprint, item_fps, valid_refs, has_data = self._gather_context(now)
             if not has_data:
+                if dirty_at:
+                    with self.store._tx() as c:
+                        clear_insights_dirty_tx(c, dirty_at)
                 return {"ran": False, "skipped": "no_data", "generated": 0}
             no_new_content = bool(
                 (fingerprint and fingerprint == info["fingerprint"])
-                or (info["item_fps"] and set(item_fps).issubset(set(info["item_fps"])))
+                or (not dirty_at and info["item_fps"] and set(item_fps).issubset(set(info["item_fps"])))
             )
             if not force and no_new_content:
                 with self.store._tx() as c:
@@ -467,6 +540,7 @@ class ProactiveInsightAnalyzer:
                         "model": str(info.get("model") or getattr(chat, "model", "") or ""),
                     }, ensure_ascii=False)
                     self.store._set_job_tx(c, JOB_NAME, now, cursor)
+                    clear_insights_dirty_tx(c, dirty_at)
                 return {"ran": False, "skipped": "unchanged", "generated": 0}
 
             user_content = self._fit_budget(payload, chat)
@@ -588,6 +662,7 @@ class ProactiveInsightAnalyzer:
                     "model": str(reply.serving_model or getattr(chat, "model", "") or ""),
                 }, ensure_ascii=False)
                 self.store._set_job_tx(c, JOB_NAME, now, cursor)
+                clear_insights_dirty_tx(c, dirty_at)
             log.info("全局主动洞察分析完成: 生成 %s 条建议", saved)
             return {"ran": True, "generated": saved, "last_analyzed_at": now_iso}
         finally:

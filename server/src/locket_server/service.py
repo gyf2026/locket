@@ -1286,7 +1286,35 @@ class MemoryService:
             expected=expected, learned=learned,
             sync_reading=user_edit and self.context.can_confirm(p) and item.kind in ("summary", "conversation"),
         )
-        return self._item(self._memory(memory_id))
+        if user_edit and self.context.wake_organizer and item.kind in ("summary", "conversation"):
+            self.context.wake_organizer()
+        if self.context.wake_insights:
+            self.context.wake_insights()
+        updated = self._item(self._memory(memory_id))
+        if user_edit and self.context.can_confirm(p):
+            from .context.propagation import extract_changed_pair, is_safe_term, preview_term_propagation
+
+            cand_pairs: list[tuple[str, str]] = []
+            seen_olds: set[str] = set()
+            for pair in (learned or ()):
+                old_t, new_t = pair[0].strip(), pair[1].strip()
+                if is_safe_term(old_t) and old_t not in seen_olds:
+                    seen_olds.add(old_t)
+                    cand_pairs.append((old_t, new_t))
+            if not cand_pairs and new_text is not None and new_text != item.text:
+                inferred = extract_changed_pair(item.text, new_text)
+                if inferred and is_safe_term(inferred[0]):
+                    cand_pairs.append(inferred)
+            suggestions = []
+            for old_t, new_t in cand_pairs[:2]:
+                preview = preview_term_propagation(
+                    self.store, self.context, p, old_term=old_t, new_term=new_t, exclude_memory_id=memory_id,
+                )
+                if preview["counts"]["total"] > 0:
+                    suggestions.append(preview)
+            if suggestions:
+                updated["propagation"] = {"suggestions": suggestions}
+        return updated
 
     def memory_history(self, p: Principal, memory_id: str) -> list[dict[str, Any]]:
         item = self._memory(memory_id)

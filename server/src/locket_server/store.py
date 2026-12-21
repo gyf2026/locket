@@ -1326,22 +1326,77 @@ class Store:
     @staticmethod
     def _refresh_speakers(c: sqlite3.Connection, changed: list[int]) -> None:
         changed_marks = ",".join("?" * len(changed))
+        changed_set = set(changed)
         # Participant labels are derived from the transcript. Keep them current
         # even when a manual edit prevents automatic rewriting of the summary.
+        seg_labels = {
+            int(r[0]): (
+                "我" if r[1] == "me" else (
+                    r[1][7:] if isinstance(r[1], str) and r[1].startswith("person:") else str(r[2] or "说话人")
+                )
+            )
+            for r in c.execute(
+                f"SELECT id, speaker_label, speaker FROM segments WHERE id IN ({changed_marks})", changed,
+            )
+        }
         linked = c.execute(
             f"SELECT DISTINCT memory_id FROM summary_segments WHERE segment_id IN ({changed_marks})", changed,
         ).fetchall()
+        has_edited_summary = False
         for (mid,) in linked:
             participants = list(dict.fromkeys(r[0] for r in c.execute(
                 "SELECT COALESCE(s.speaker_label, s.speaker) FROM summary_segments l"
                 " JOIN segments s ON s.id=l.segment_id WHERE l.memory_id=? ORDER BY s.started_at,s.id", (mid,),
             ) if r[0]))
+            mrow = c.execute("SELECT details, edited_at FROM memories WHERE id=?", (mid,)).fetchone()
+            if mrow and mrow[1] is not None:
+                has_edited_summary = True
+            det_raw = mrow[0] if mrow else None
+            if det_raw:
+                try:
+                    det = json.loads(det_raw)
+                except (TypeError, ValueError):
+                    continue
+            else:
+                det = {}
+            if not isinstance(det, dict):
+                continue
+            det["participants"] = participants
+            polished = det.get("polished_transcript")
+            if isinstance(polished, list):
+                new_blocks = []
+                for block in polished:
+                    if isinstance(block, dict):
+                        b_sids = block.get("segment_ids")
+                        matched_sid = None
+                        if isinstance(b_sids, list):
+                            for sid in b_sids:
+                                if isinstance(sid, int) and sid in changed_set:
+                                    matched_sid = sid
+                                    break
+                        if matched_sid is None and block.get("start_segment_id") in changed_set:
+                            matched_sid = block.get("start_segment_id")
+                        if matched_sid is not None and matched_sid in seg_labels:
+                            block = {**block, "speaker": seg_labels[matched_sid]}
+                    new_blocks.append(block)
+                det["polished_transcript"] = new_blocks
             c.execute(
-                "UPDATE memories SET details=json_set(COALESCE(details,'{}'),'$.participants',json(?))"
-                " WHERE id=? AND (details IS NULL OR json_valid(details))",
-                (json.dumps(participants, ensure_ascii=False), mid),
+                "UPDATE memories SET details=? WHERE id=? AND (details IS NULL OR json_valid(details))",
+                (json.dumps(det, ensure_ascii=False), mid),
             )
         Store.queue_segment_refresh(c, changed)
+        # If linked summary was manually edited, queue_segment_refresh skips it; still re-queue bound voice material.
+        if has_edited_summary:
+            c.execute(
+                f"UPDATE ctx_materials SET organize_state='pending', organize_error=NULL"
+                f" WHERE source_type='voice' AND id IN ("
+                f"   SELECT DISTINCT material_id FROM ctx_voice_segments WHERE segment_id IN ({changed_marks})"
+                f" ) AND id NOT IN (SELECT material_id FROM ctx_material_ignores)",
+                changed,
+            )
+        from .context.propagation import mark_insights_dirty_tx
+
+        mark_insights_dirty_tx(c, to_iso(utcnow()))
 
     @staticmethod
     def queue_segment_refresh(c: sqlite3.Connection, changed: list[int]) -> None:
@@ -3044,6 +3099,37 @@ class Store:
                 sets["text"] = text
             if title is not None:
                 sets["title"] = title or None
+            effective_details = details if details is not None else before.get("details")
+            if (
+                text is not None
+                and text != before["text"]
+                and isinstance(effective_details, dict)
+                and isinstance(effective_details.get("polished_transcript"), list)
+                and not (details is not None and details.get("polished_transcript") != (before.get("details") or {}).get("polished_transcript"))
+            ):
+                from .context.propagation import extract_changed_pair, replace_term_safe
+
+                pairs = list(learned or ())
+                if not pairs:
+                    inferred = extract_changed_pair(before["text"], text)
+                    if inferred:
+                        pairs = [inferred]
+                if pairs:
+                    det_copy = json.loads(json.dumps(effective_details, ensure_ascii=False))
+                    changed_pol = False
+                    new_blocks = []
+                    for block in det_copy.get("polished_transcript") or []:
+                        if isinstance(block, dict) and isinstance(block.get("text"), str):
+                            updated_bt = block["text"]
+                            for old_t, new_t in pairs:
+                                updated_bt = replace_term_safe(updated_bt, old_t, new_t)
+                            if updated_bt != block["text"]:
+                                changed_pol = True
+                                block = {**block, "text": updated_bt}
+                        new_blocks.append(block)
+                    if changed_pol:
+                        det_copy["polished_transcript"] = new_blocks
+                        details = det_copy
             if details is not None:
                 sets["details"] = json.dumps(details, ensure_ascii=False) if details else None
             c.execute(f"UPDATE memories SET {', '.join(k + ' = ?' for k in sets)} WHERE id = ?", [*sets.values(), mid])
@@ -3063,6 +3149,19 @@ class Store:
                 from .context.review import sync_summary_edit
 
                 sync_summary_edit(self, c, mid, before["text"], text, editor, when)
+            if sync_reading and (
+                (text is not None and text != before["text"])
+                or (title is not None and title != (before.get("title") or ""))
+                or (details is not None and details != before.get("details"))
+            ):
+                if c.execute("SELECT 1 FROM summary_segments WHERE memory_id = ? LIMIT 1", (mid,)).fetchone():
+                    queue_voice_memory(
+                        c, mid, [], at or utcnow(),
+                        summary_text=text if text is not None else before["text"],
+                    )
+            from .context.propagation import mark_insights_dirty_tx
+
+            mark_insights_dirty_tx(c, when)
             prior = correction_pairs(before.get("corrections", []))
             if restore_corrections is not None:
                 self._replace_memory_corrections(c, mid, restore_corrections)
@@ -3086,7 +3185,18 @@ class Store:
             "SELECT c.observed, c.canonical FROM memory_corrections c JOIN memories m ON m.id = c.memory_id"
             " ORDER BY m.edited_at DESC, m.id DESC, c.rowid DESC LIMIT ?", (limit,),
         )
-        return [(row[0], row[1]) for row in rows]
+        from .context.propagation import get_glossary
+
+        out: list[Correction] = []
+        seen: set[str] = set()
+        for old, new in [*((row[0], row[1]) for row in rows), *get_glossary(self)]:
+            key = normalized(old)
+            if key not in seen:
+                seen.add(key)
+                out.append((old, new))
+            if len(out) >= limit:
+                break
+        return out
 
     def memory_history(self, memory_id: str) -> list[dict[str, Any]]:
         """修改历史,从新到旧。before 是那次修改之前的内容。"""
