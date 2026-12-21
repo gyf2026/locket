@@ -36,7 +36,7 @@ export function OrganizeSettingsView({ route, live, onAuthenticated }: OrganizeS
   return (
     <div className="space-y-4">
       <header className="border-b border-[var(--border-hairline)] pb-3">
-        <h1 className="font-editorial m-0 text-2xl font-semibold tracking-tight">{t("整理设置")}</h1>
+        <h1 className="font-editorial m-0 text-2xl font-semibold tracking-tight">{t("录音整理设置")}</h1>
       </header>
       <AdminSessionGate onAuthenticated={onAuthenticated}>
         <MaterialFailures ignored />
@@ -64,7 +64,7 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
   const [intervalMinutes, setIntervalMinutes] = useState("10");
   const [savingRules, setSavingRules] = useState(false);
   const [disablingLlm, setDisablingLlm] = useState(false);
-  const [rulesTab, setRulesTab] = useState<"llm" | "materials" | "vocab">("llm");
+  const [rulesTab, setRulesTab] = useState<"llm" | "materials" | "vocab">("vocab");
 
   const callbackSucceeded = route.params.get("openrouter") === "ok";
   useEffect(() => {

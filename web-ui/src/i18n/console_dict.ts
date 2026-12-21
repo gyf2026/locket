@@ -2,6 +2,8 @@
 // Wave 2 workers may add Console-only keys here.
 export const CONSOLE_UI: Record<string, string> = {
   "整理间隔": "Organization interval",
+  "录音整理设置": "Recording organization settings",
+  "调整录音整理周期、语义分片与整理规则": "Adjust recording organization intervals, semantic splitting, and rules",
   "模型负责按内容判断主题和章节，时间参数只用于等待录音收束与触发整理；保存后立即热生效，无需重启。": "The model identifies topics and chapters from content. Time settings only wait for recording to settle and trigger organization. Changes take effect immediately without a restart.",
   "后台整理检查周期（分钟，1–1440，默认 10）": "Background organization check interval (minutes, 1–1440, default 10)",
   "同时影响录音、上下文和工作记录整理任务的检查频率": "Affects the check frequency for recordings, context, and work records",

@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.53] - 2026-12-21
+
+- Clarified recording organization controls and moved the recording organization settings entry next to voice transcription.
+- Made organization interval, quiet settling time, and candidate segment gap editable with immediate runtime updates.
+- Let organization prompts use source-aware semantic topic and chapter splitting while preserving multi-source provenance.
+
 ## [1.7.52] - 2026-12-21
 
 - Hardened incremental Agent backfill by distinguishing the Locket-received session list from the client session index.
