@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.51] - 2026-12-21
+
+- Moved ESP32 offline recording cache settings into Console device management.
+- Kept HTTP recording devices connected while recent configuration contact is present, even when no new audio has arrived, and added clearer semantic status colors for healthy and problematic device states.
+
+
 ## [1.7.41] - 2026-12-20
 
 - Repaired current-schema databases that were missing the upload transcription queue table, preventing backend startup failures after upgrade.

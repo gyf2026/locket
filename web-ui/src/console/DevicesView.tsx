@@ -684,13 +684,21 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const managedDesktop = desktops.find((token) => token.name === managedName);
   const managedInput = inputs.find((input) => input.name === managedName);
 
+  // HTTP 录音设备没有持续 WebSocket 连接。ESP32 默认每 30 秒同步一次配置，
+  // 因此最近通信仍在窗口内时应视为在线，即使这段时间没有新的音频。
+  const deviceContactFresh = (value: string | null | undefined) => {
+    if (!value) return false;
+    const timestamp = Date.parse(value);
+    return Number.isFinite(timestamp) && Date.now() - timestamp <= 90_000;
+  };
+
   const connectionLabels = (input: InputSourceStatus | undefined, seen: string | null, recordingHttp = false) => {
     const http = recordingHttp || !!input?.last_contact_at;
     const method = http ? t("HTTP 分段上传") : input?.online ? t("WebSocket 实时连接") : "";
     const lastContact = input?.last_contact_at || seen;
     return (
       <>
-        {method && <Badge>{t("连接方式 · {0}", method)}</Badge>}
+        {method && <Badge tone={http ? "accent" : "local"}>{t("连接方式 · {0}", method)}</Badge>}
         {lastContact && <Badge>{t("上次通信 · {0}", fmtTime(lastContact, lang))}</Badge>}
       </>
     );
@@ -706,13 +714,13 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     if (!input) return <Badge>{lang === "en" ? "Status unknown" : "状态未知"}</Badge>;
     return (
       <>
-        {opts.via && <Badge tone={opts.via === "local" ? "local" : "neutral"}>{viaLabel(opts.via, t)}</Badge>}
+        {opts.via && <Badge tone={opts.via === "local" ? "local" : "cloud"}>{viaLabel(opts.via, t)}</Badge>}
         {input?.paused ? (
           <Badge tone="warn">{t("已暂停")}</Badge>
-        ) : input?.online ? (
+        ) : input?.online || deviceContactFresh(input.last_contact_at || opts.seen) ? (
           <Badge tone="ok">{t("已连接")}</Badge>
         ) : (
-          <Badge>{t("未连接")}</Badge>
+          <Badge>{input.last_contact_at || opts.seen ? t("可能离线") : t("状态未知")}</Badge>
         )}
       </>
     );
@@ -1518,6 +1526,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               })}
             </div>
           </Card>
+          {cacheSettings}
         </>
       )}
       {activeTab === "add" && (
@@ -1702,10 +1711,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             </div>
           </Card>
 
-          {/* 3. ESP32 offline recording cache card */}
-          {cacheSettings}
-
-          {/* 4. Multi-device duplicate merge card */}
+          {/* 3. Multi-device duplicate merge card */}
           <Card
             title={t("多个输入源同时收音")}
             subtitle={t(
@@ -1783,7 +1789,17 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             >
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone={managedDevice?.approved === false ? "warn" : "neutral"}>
+                  <Badge
+                    tone={
+                      managedDevice?.approved === false
+                        ? "warn"
+                        : managedDevice
+                          ? "ok"
+                          : managedPhone
+                            ? "cloud"
+                            : "local"
+                    }
+                  >
                     {managedDevice
                       ? managedDevice.approved
                         ? t("已授权设备令牌")
