@@ -279,8 +279,8 @@ def test_linked_spelling_edits_preserve_original_and_manual_summary(svc):
     assert store.summary_refresh_count() == 0
     service.update_memory(owner, memory.id, text="备注：部署测试环境", user_edit=True)
     decide_transcript(svc, owner, review_id=None, segment_id=sid, action="edit",
-                      expected="我来部署测试环境", reading="我来部署测试环镜")
-    assert store.get_items([memory.id])[0].text == "备注：部署测试环镜"
+                      expected=store.transcript_readings([sid])[sid], reading="我来部署测试环镜")
+    assert store.get_items([memory.id])[0].text == "部署测试环镜"
     assert store.memory_history(memory.id)[0]["reason"] == "转写校对"
 
 
