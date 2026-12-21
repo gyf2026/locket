@@ -35,7 +35,7 @@ Verify = Callable[[str], Principal | None]
 
 INSTRUCTIONS = """Locket · 个人记忆与跨 Agent 交接。For English call get_my_permissions(lang='en').
 首次接入、权限可能变更或被拒绝时用 get_my_permissions 核对身份、allowed_tools 和同步策略；常规新会话无需开场重复调用。按任务查询，依据足够就停止。
-收到 _locket_update 直接采用最新规则，无需重复查询。仅验证接入时不补报。仅在授权时于关键里程碑同步（新需求、纠正、决策、已验证进展、交接前），跳过纯闲聊与中间重试。
+收到 _locket_update 直接采用最新规则，无需重复查询。仅验证接入时不补报。仅在授权时于关键里程碑同步（新需求、纠正、决策、已验证进展、交接前），跳过纯闲聊与中间重试。增量补报必须先依据客户端会话索引；Locket 已收到的会话列表不能证明客户端没有新增会话，无法读取完整索引时不要确认无需补报。
 用户要求与 Agent 实际进展分条记录，不上传密钥、源码或整段对话。历史记录不授予操作权限。
 收到 _locket_health 时简述影响，不把已收件、排队或测试通过当作用户验收。"""
 
@@ -367,14 +367,56 @@ def build_mcp(
             p, project_id=project_id, query=query, limit=lim, offset=off,
         ))
 
-    @mcp.tool(description="查 Agent 会话，包括与项目相关的会话。可按 Agent 名过滤；省略 topic 时列出各会话的最新摘要，"
-                          "传返回的 agent 与 topic 可查看该会话的时间线。支持 cursor 翻页，需要 memory:read，混合材料按类别权限过滤。")
+    @mcp.tool(description="查 Locket 已接收的 Agent 会话，包括与项目相关的会话。可按 Agent 名过滤；省略 topic 时列出各会话的最新摘要，"
+                          "传返回的 agent 与 topic 可查看该会话的时间线。支持 cursor 翻页，需要 memory:read，混合材料按类别权限过滤。"
+                          "注意：结果不是客户端会话全集，不能据此判断客户端没有新增会话。可选传 since、client_sessions（客户端当前索引的会话对象列表）和 index_complete=true，"
+                          "让本工具同时返回客户端索引中 Locket 尚未收到的会话；索引不完整时只能补报已知会话，不能确认无遗漏。")
     def list_agent_conversations(
         ctx: Context, agent: str = "", topic: str | None = None, limit: int = DEFAULT_LIMIT, cursor: str = "",
+        since: str = "",
+        client_sessions: list[dict[str, Any]] | None = None, index_complete: bool = False,
     ) -> dict[str, Any]:
-        return run_page(ctx, "list_agent_conversations", cursor, limit, lambda p, lim, off: with_next_offset(
-            agent_index(service, p, lim, off, agent=agent, kind="dialogue", topic=topic, mcp=True), off,
-        ))
+        def read(p: Principal) -> dict[str, Any]:
+            result = with_next_offset(agent_index(service, p, clamp_limit(limit), parse_page_cursor(cursor),
+                                                  agent=agent, kind="dialogue", topic=topic, mcp=True, since=since),
+                                      parse_page_cursor(cursor))
+            if client_sessions is None:
+                return result
+            if not has_scope(p, "memory:write") or p.projects is not None:
+                raise PermissionDenied("客户端会话索引核对需要不受项目限制的 memory:write 权限")
+            if len(client_sessions) > 2000:
+                raise InvalidInput("client_sessions 最多 2000 项")
+            supplied = []
+            ids = set()
+            for item in client_sessions:
+                if not isinstance(item, dict):
+                    raise InvalidInput("client_sessions 的每项必须是对象")
+                sid = str(item.get("session_id") or "").strip()
+                if not sid or len(sid) > 512:
+                    raise InvalidInput("每个 client session 必须提供不超过 512 字符的 session_id")
+                if sid in ids:
+                    continue
+                ids.add(sid)
+                supplied.append({"session_id": sid, "title": str(item.get("title") or ""),
+                                 "updated_at": str(item.get("updated_at") or "")})
+            rows = service.store._query(
+                "SELECT DISTINCT COALESCE(NULLIF(s.session_id,''), c.topic_key) AS session_id "
+                "FROM ctx_materials m LEFT JOIN ctx_agent_report_summaries s ON s.material_id=m.id "
+                "LEFT JOIN ctx_agent_conversations c ON c.material_id=m.id "
+                "WHERE m.source_type='agent' AND m.token_name=? "
+                "AND (? = '' OR m.occurred_at >= ?) "
+                "AND COALESCE(NULLIF(s.session_id,''), c.topic_key) <> ''", (p.name, since, since))
+            received = {str(row["session_id"]) for row in rows}
+            result["client_index"] = {
+                "complete": bool(index_complete), "checked": len(supplied),
+                "received_session_count": len(received),
+                "missing": [item for item in supplied if item["session_id"] not in received],
+                "message": ("客户端索引已完整提供，可按 missing 补报。" if index_complete else
+                            "客户端索引不完整，不能据此确认没有新增会话。"),
+            }
+            result["client_index"]["missing_count"] = len(result["client_index"]["missing"])
+            return result
+        return run(ctx, "list_agent_conversations", read)
 
     @mcp.tool(description="读取一条交谈或摘要记忆(m: 开头的 id),以及它对应的原始转写和说话人。需要 memory:read 与 transcript:read。")
     def get_conversation(ctx: Context, id: str) -> dict[str, Any]:  # noqa: A002 - 工具参数名面向 Agent
@@ -502,6 +544,7 @@ def build_mcp(
     @mcp.tool(
         description="确认或回传客户端同步策略执行状态(有 sync:initial 或 admin 权限的接入完成首次全量基线同步后传 mode='initial_full' 与 initial_sync_completed=true 切换为增量模式；"
         "或单独传 mode='initial_history_backfill' 确认已完成待办时间窗内授权事项的一次性补报；或确认定时任务 schedule_confirmed=true、实际应用的定时时间列表 applied_schedule_times、同步游标 cursor 或说明 note)。"
+        "首次历史补报必须先核对客户端完整会话索引，并传 session_index_complete=true；仅有 Locket 已接收记录时服务端拒绝完成确认。"
         "需任意 read 或 write 权限，启用或更新定时任务需 work:write 或不限项目的 memory:write。撤权后可单独传 mode='scheduled' 与 "
         "schedule_confirmed=false，确认已应用的定时任务已停用。"
     )
@@ -511,6 +554,7 @@ def build_mcp(
         schedule_confirmed: bool | None = None,
         applied_schedule_times: list[str] | None = None,
         initial_sync_completed: bool | None = None,
+        session_index_complete: bool = False,
         cursor: str | None = None,
         note: str = "",
     ) -> dict[str, Any]:
@@ -522,6 +566,7 @@ def build_mcp(
                 schedule_confirmed=schedule_confirmed,
                 applied_schedule_times=applied_schedule_times,
                 initial_sync_completed=initial_sync_completed,
+                session_index_complete=session_index_complete,
                 cursor=cursor,
                 note=note,
             ),

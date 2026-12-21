@@ -258,6 +258,7 @@ class Runtime:
         self.summarizer.ignore = new.summary_ignore
         self.summarizer.rules = new.memory_rules
         self.summarizer.gap = timedelta(minutes=new.summary_gap_minutes)
+        self.summarizer.settle = timedelta(minutes=new.summary_settle_minutes)
         if self.context_organizer is not None:
             self.context_organizer.rules = new.context_repository | new.context_rule_overrides
         if self.work_organizer is not None:
@@ -331,6 +332,7 @@ def build_runtime(
             model_routes.route(cfg, "summary", chat),
             tz,
             gap=timedelta(minutes=cfg.summary_gap_minutes),
+            settle=timedelta(minutes=cfg.summary_settle_minutes),
             vocabulary=cfg.summary_vocabulary,
             focus=cfg.summary_focus,
             ignore=cfg.summary_ignore,

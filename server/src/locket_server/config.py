@@ -85,7 +85,7 @@ DEFAULTS: dict[str, Any] = {
         "cloud": {"base_url": "", "model": "", "voice": "", "api_key_env": "", "consent": False},
     },
     "xiaozhi": {"enabled": True, "wake_words": ["小智"], "websocket_url": "", "cache_minutes": 180},
-    "summarize": {"interval_minutes": 10, "vocabulary": [], "focus": "", "ignore": "", "window_gap_minutes": 15,
+    "summarize": {"interval_minutes": 10, "settle_minutes": 3, "vocabulary": [], "focus": "", "ignore": "", "window_gap_minutes": 15,
                   "model_rules": "{}", "repository_rules": "{}", "context_rules": "{}", "context_repository": "{}"},
     "access": {"public_url": "", "docker_lan_url": "", "require_token": False, "password_hash": ""},
     "retention": {"audio_hours": 24},
@@ -227,6 +227,7 @@ class Config:
     summary_focus: str = ""
     summary_ignore: str = ""
     summary_gap_minutes: int = 15
+    summary_settle_minutes: int = 3
     memory_rules: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_MEMORY_RULES))
     memory_repository: dict[str, str] = field(default_factory=dict)
     custom_memory_rules: dict[str, str] = field(default_factory=dict)
@@ -448,6 +449,7 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         context_rule_overrides=context_rule_overrides(json.loads(m["summarize"].get("context_rules") or "{}")),
         password_hash=str(m["access"].get("password_hash") or ""),
         summary_gap_minutes=_summary_gap_minutes(m["summarize"].get("window_gap_minutes", 15)),
+        summary_settle_minutes=_summary_settle_minutes(m["summarize"].get("settle_minutes", 3)),
         search=_build_search(m["search"]),
         merge=MergeConfig(
             enabled=bool(m["sources"]["merge"]["enabled"]), min_similarity=float(m["sources"]["merge"]["min_similarity"])
@@ -501,6 +503,19 @@ def _summary_gap_minutes(value: Any) -> int:
     if not 5 <= gap <= 120:
         raise ValueError("summarize.window_gap_minutes 应在 5 到 120 分钟之间")
     return gap
+
+
+def _summary_settle_minutes(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        try:
+            settle = int(value)
+        except (TypeError, ValueError) as err:
+            raise ValueError("summarize.settle_minutes 必须是整数") from err
+    else:
+        settle = value
+    if not 1 <= settle <= 30:
+        raise ValueError("summarize.settle_minutes 应在 1 到 30 分钟之间")
+    return settle
 
 
 def _build_search(s: dict[str, Any]) -> SearchConfig:

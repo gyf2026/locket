@@ -733,6 +733,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             s, p, _str(b, "id") or "", _str(b, "name") or "")),
         ("POST", "/summarize_rules", lambda p, b: a.set_summarize_rules(
             p, _list(b, "vocabulary"), _str(b, "focus"), _str(b, "ignore"), b.get("window_gap_minutes"),
+            b.get("settle_minutes"), b.get("interval_minutes"),
             reorganize_history=bool(_bool(b, "reorganize_history")))),
         ("GET", "/transcription/failures", lambda p, b: a.failed_transcriptions(p)),
         ("POST", "/transcription/retry", lambda p, b: a.retry_transcription(p, _int(b, "audio_id"))),

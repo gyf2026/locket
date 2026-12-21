@@ -1941,6 +1941,7 @@ class MemoryService:
         schedule_confirmed: bool | None = None,
         applied_schedule_times: list[str] | None = None,
         initial_sync_completed: bool | None = None,
+        session_index_complete: bool = False,
         cursor: str | None = None,
         note: str = "",
     ) -> dict[str, Any]:
@@ -1950,6 +1951,11 @@ class MemoryService:
         if clean_mode == "initial_history_backfill":
             if not plan["write_scopes"]:
                 raise PermissionDenied("确认首次历史补报需要对应数据类别的写入权限")
+            if not session_index_complete:
+                raise InvalidInput(
+                    "不能仅根据 Locket 已收到的会话确认历史补报完成。"
+                    "请先核对客户端完整会话索引，再传 session_index_complete=true"
+                )
             if any(value is not None for value in (
                 schedule_confirmed, applied_schedule_times, initial_sync_completed, cursor,
             )):

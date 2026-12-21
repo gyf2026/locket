@@ -60,6 +60,8 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
   const [focusText, setFocusText] = useState("");
   const [ignoreText, setIgnoreText] = useState("");
   const [gapMinutes, setGapMinutes] = useState("15");
+  const [settleMinutes, setSettleMinutes] = useState("3");
+  const [intervalMinutes, setIntervalMinutes] = useState("10");
   const [savingRules, setSavingRules] = useState(false);
   const [disablingLlm, setDisablingLlm] = useState(false);
   const [rulesTab, setRulesTab] = useState<"llm" | "materials" | "vocab">("llm");
@@ -86,6 +88,8 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
         setFocusText(next.summarize.focus || "");
         setIgnoreText(next.summarize.ignore || "");
         setGapMinutes(String(next.summarize.window_gap_minutes ?? 15));
+        setSettleMinutes(String(next.summarize.settle_minutes ?? 3));
+        setIntervalMinutes(String(next.summarize.interval_minutes ?? next.general.summarize_interval_minutes ?? 10));
       }
       setLoadFailed(false);
     } catch {
@@ -145,18 +149,30 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
       vocab.some((word, i) => word !== savedVocab[i]) ||
       focusText.trim() !== (saved.focus || "") ||
       ignoreText.trim() !== (saved.ignore || "") ||
-      gapMinutes !== String(saved.window_gap_minutes ?? 15)
+      gapMinutes !== String(saved.window_gap_minutes ?? 15) ||
+      settleMinutes !== String(saved.settle_minutes ?? 3) ||
+      intervalMinutes !== String(saved.interval_minutes ?? 10)
     );
-  }, [settings, vocabText, focusText, ignoreText, gapMinutes]);
+  }, [settings, vocabText, focusText, ignoreText, gapMinutes, settleMinutes, intervalMinutes]);
 
   const handleSaveRules = async (history: boolean) => {
     const gap = parseNumber(gapMinutes);
-    if (gap === null) {
+    const settle = parseNumber(settleMinutes);
+    const interval = parseNumber(intervalMinutes);
+    if (gap === null || settle === null || interval === null) {
       toast(t("请输入有效的数字"), true);
       return;
     }
     if (gap < 5 || gap > 120) {
       toast(t("整理间隔需在 5 到 120 分钟之间"), true);
+      return;
+    }
+    if (settle < 1 || settle > 30) {
+      toast(t("静默收束时间需在 1 到 30 分钟之间"), true);
+      return;
+    }
+    if (interval < 1 || interval > 1440) {
+      toast(t("后台整理检查周期需在 1 到 1440 分钟之间"), true);
       return;
     }
     setSavingRules(true);
@@ -170,6 +186,8 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
             focus: focusText.trim(),
             ignore: ignoreText.trim(),
             window_gap_minutes: gap,
+            settle_minutes: settle,
+            interval_minutes: interval,
           }),
         t(history ? "规则已保存，已安排分批整理历史材料" : "整理规则已保存并立即生效"),
       );
@@ -343,7 +361,7 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
                 <span>{t("整理规则与专有名词词表")}</span>
               </span>
             }
-            subtitle={t("调整整理时的关注重点、忽略内容与分段间隔；保存后立即热生效，无需重启。")}
+            subtitle={t("模型负责按内容判断主题和章节，时间参数只用于等待录音收束与触发整理；保存后立即热生效，无需重启。")}
           >
             <div className="space-y-3">
               <label className="block space-y-1">
@@ -401,6 +419,23 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
                   className="lk-input w-full text-sm tabular-nums"
                 />
               </label>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-[var(--text-muted)]">{t("后台整理检查周期（分钟，1–1440，默认 10）")}</span>
+                  <input type="number" min={1} max={1440} value={intervalMinutes} onChange={(e) => setIntervalMinutes(e.target.value)} className="lk-input w-full text-sm tabular-nums" />
+                  <span className="block text-xs text-[var(--text-muted)]">{t("同时影响录音、上下文和工作记录整理任务的检查频率")}</span>
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-[var(--text-muted)]">{t("静默收束时间（分钟，1–30，默认 3）")}</span>
+                  <input type="number" min={1} max={30} value={settleMinutes} onChange={(e) => setSettleMinutes(e.target.value)} className="lk-input w-full text-sm tabular-nums" />
+                  <span className="block text-xs text-[var(--text-muted)]">{t("最后一段语音静默多久后才提交给模型整理")}</span>
+                </label>
+                <div className="space-y-1 text-xs text-[var(--text-muted)]">
+                  <span className="font-medium text-[var(--text-primary)]">{t("语义分片")}</span>
+                  <p className="m-0">{t("模型会根据内容、场景和说话人判断是否拆分章节。时间间隔用于控制整理批次，批次内部由模型决定主题边界。")}</p>
+                </div>
+              </div>
 
               <div className="flex flex-wrap items-center gap-3">
                 <SaveRulesButton disabled={savingRules || !rulesDirty} onSave={handleSaveRules} />

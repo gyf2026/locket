@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.52] - 2026-12-21
+
+- Hardened incremental Agent backfill by distinguishing the Locket-received session list from the client session index.
+- Extended `list_agent_conversations` to compare a supplied client index and blocked history-backfill acknowledgement without `session_index_complete=true`.
+- Refreshed console organization settings, bilingual labels, and generated web assets.
+
 ## [1.7.51] - 2026-12-21
 
 - Moved ESP32 offline recording cache settings into Console device management.

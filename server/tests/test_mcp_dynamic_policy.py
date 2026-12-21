@@ -157,7 +157,9 @@ async def test_dynamic_policy_piggyback_pending_actions_and_resources(
         assert ack_init["last_sync_cursor"]
         assert ack_init["initial_sync_scopes"] == ["profile:read", "work:read"]
         assert ack_init["initial_history_backfill_required"] is True
-        historical_ack = _payload(await client.call_tool("ack_sync_status", {"mode": "initial_history_backfill"}))
+        historical_ack = _payload(await client.call_tool("ack_sync_status", {
+            "mode": "initial_history_backfill", "session_index_complete": True,
+        }))
         assert historical_ack["initial_history_backfill_required"] is False
 
         # Confirm schedule -> pending_actions clears completely
@@ -401,15 +403,19 @@ async def test_initial_baseline_requires_admin(store: Store, scopes: list[str]) 
             assert forbidden.is_error
             still_pending = _payload(await client.call_tool("get_my_permissions", {}))
             assert [action["type"] for action in still_pending["pending_actions"]] == ["initial_history_backfill"]
-        backfill = await client.call_tool("ack_sync_status", {"mode": "initial_history_backfill"})
-        if work_write:
-            backfilled = _payload(backfill)
-            assert backfilled["initial_history_backfill_completed_at"] == "2026-12-08T12:00:00+08:00"
-            assert backfilled["initial_sync_completed_at"] is None
-            retry = _payload(await client.call_tool("ack_sync_status", {"mode": "initial_history_backfill"}))
-            assert retry["initial_history_backfill_completed_at"] == backfilled["initial_history_backfill_completed_at"]
-        else:
-            assert backfill.is_error
+            backfill = await client.call_tool("ack_sync_status", {
+                "mode": "initial_history_backfill", "session_index_complete": True,
+            })
+            if work_write:
+                backfilled = _payload(backfill)
+                assert backfilled["initial_history_backfill_completed_at"] == "2026-12-08T12:00:00+08:00"
+                assert backfilled["initial_sync_completed_at"] is None
+                retry = _payload(await client.call_tool("ack_sync_status", {
+                    "mode": "initial_history_backfill", "session_index_complete": True,
+                }))
+                assert retry["initial_history_backfill_completed_at"] == backfilled["initial_history_backfill_completed_at"]
+            else:
+                assert backfill.is_error
         perms_after = _payload(await client.call_tool("get_my_permissions", {"lang": "en"}))
         assert perms_after["pending_actions"] == []
         assert ("Initial full sync, then incremental" in perms_after["instructions"]) == baseline_enabled
@@ -496,7 +502,9 @@ async def test_connection_progress_tracks_real_calls_and_independent_receipts(st
         assert progress()["policy_confirmed"] and progress()["pending_read"] and progress()["pending_write"]
         _payload(await client.call_tool("ack_sync_status", {"mode": "initial_full", "initial_sync_completed": True}))
         assert not progress()["pending_read"] and progress()["pending_write"]
-        _payload(await client.call_tool("ack_sync_status", {"mode": "initial_history_backfill"}))
+        _payload(await client.call_tool("ack_sync_status", {
+            "mode": "initial_history_backfill", "session_index_complete": True,
+        }))
         assert not progress()["pending_write"] and progress()["has_receipt"]
     store.rotate_token("onboarding")
     assert not progress()["connected"] and not progress()["policy_confirmed"]

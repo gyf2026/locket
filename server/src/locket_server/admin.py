@@ -426,6 +426,7 @@ class AdminService:
                 "focus": cfg.summary_focus,
                 "ignore": cfg.summary_ignore,
                 "window_gap_minutes": cfg.summary_gap_minutes,
+                "settle_minutes": cfg.summary_settle_minutes,
             },
             "env_overrides": env_overrides(),
             "restart_needed": self.rt.pending_restart(),
@@ -3965,6 +3966,8 @@ class AdminService:
         focus: str | None = None,
         ignore: str | None = None,
         window_gap_minutes: int | None = None,
+        settle_minutes: int | None = None,
+        interval_minutes: int | None = None,
         *, reorganize_history: bool = False,
     ) -> dict[str, Any]:
         self._admin(p)
@@ -3986,6 +3989,10 @@ class AdminService:
             changes["summarize.ignore"] = text
         if window_gap_minutes is not None:
             changes["summarize.window_gap_minutes"] = _int_in(window_gap_minutes, 5, 120, "分段静默间隔(分钟)")
+        if settle_minutes is not None:
+            changes["summarize.settle_minutes"] = _int_in(settle_minutes, 1, 30, "静默收束时间(分钟)")
+        if interval_minutes is not None:
+            changes["summarize.interval_minutes"] = _int_in(interval_minutes, 1, 1440, "后台整理检查周期(分钟)")
         if not changes:
             raise InvalidInput("没有要修改的项")
         result = self._patch(p, "set_summarize_rules", changes, _detail(changes))

@@ -296,7 +296,7 @@ def test_history_backfill_days_on_create_and_edit(rt: Runtime) -> None:
     policy = rt.service.get_my_permissions(principal, lang="en")
     action, = policy["pending_actions"]
     assert "last 90 days" in action["message"]
-    rt.service.ack_sync_status(principal, mode="initial_history_backfill")
+    rt.service.ack_sync_status(principal, mode="initial_history_backfill", session_index_complete=True)
 
     for days, pending in [(90, False), (45, True)]:
         response = c.post("/api/admin/connections/update", headers=W, json={

@@ -367,6 +367,7 @@ export interface SettingsResponse {
     focus: string;
     ignore: string;
     window_gap_minutes: number;
+    settle_minutes: number;
   };
   env_overrides: string[];
   restart_needed: string[];

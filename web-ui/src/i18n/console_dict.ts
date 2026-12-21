@@ -2,6 +2,15 @@
 // Wave 2 workers may add Console-only keys here.
 export const CONSOLE_UI: Record<string, string> = {
   "整理间隔": "Organization interval",
+  "模型负责按内容判断主题和章节，时间参数只用于等待录音收束与触发整理；保存后立即热生效，无需重启。": "The model identifies topics and chapters from content. Time settings only wait for recording to settle and trigger organization. Changes take effect immediately without a restart.",
+  "后台整理检查周期（分钟，1–1440，默认 10）": "Background organization check interval (minutes, 1–1440, default 10)",
+  "同时影响录音、上下文和工作记录整理任务的检查频率": "Affects the check frequency for recordings, context, and work records",
+  "静默收束时间（分钟，1–30，默认 3）": "Quiet settling time (minutes, 1–30, default 3)",
+  "最后一段语音静默多久后才提交给模型整理": "How long the last speech must be quiet before it is sent to the model",
+  "语义分片": "Semantic splitting",
+  "模型会根据内容、场景和说话人判断是否拆分章节。时间间隔用于控制整理批次，批次内部由模型决定主题边界。": "The model splits chapters using content, scene, and speakers. Time intervals control organization batches, while the model decides topic boundaries within each batch.",
+  "静默收束时间需在 1 到 30 分钟之间": "Quiet settling time must be between 1 and 30 minutes",
+  "后台整理检查周期需在 1 到 1440 分钟之间": "Background organization check interval must be between 1 and 1440 minutes",
   "播报终端": "Playback device",
   "索引": "Index",
   "选择整理规则的应用范围": "Where should these rules apply?",
