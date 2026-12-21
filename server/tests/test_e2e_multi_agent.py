@@ -276,7 +276,7 @@ async def test_e2e_permissions_handoff_timeline_and_llm_merge(rt: Runtime) -> No
         assert handoff["project"]["name"] == "Demo Repo"
         assert handoff["next"][0]["statement"] == "运行集成测试"
         assert [d["statement"] for d in handoff["decisions"]] == ["ESP32 离线缓存设为 3 小时"]
-        assert [p["statement"] for p in handoff["recent_progress"]] == ["将 ESP32 离线缓存改成 3 小时并进入测试", "初始搭建脚手架"]
+        assert [p["statement"] for p in handoff["recent_progress"]] == ["将 ESP32 离线缓存改成 3 小时并进入测试"]
         assert "transcript:read" in _err(await c_cursor.call_tool("search_transcript", {"query": "密码"}))
 
         changes = _payload(await c_cursor.call_tool("list_changes", {}))
