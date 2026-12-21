@@ -171,9 +171,7 @@ def retire_cosmetic_reviews(c: sqlite3.Connection) -> None:
     """Old suggestions lack confidence, so archive only explicit cosmetic ones without rewriting text."""
     for row in c.execute("SELECT * FROM ctx_transcript_reviews WHERE status = 'pending'").fetchall():
         reason = row["reason"]
-        if _MINOR.search(reason) and not _IMPORTANT.search(reason) and _correction_action(
-            row["old_word"], row["new_word"], reason, "", None, False,
-        ) == "skip":
+        if _MINOR.search(reason) and not _IMPORTANT.search(reason):
             c.execute("UPDATE ctx_transcript_reviews SET status = 'rejected', actor = 'locket-filter' WHERE id = ?",
                       (row["id"],))
 
@@ -181,7 +179,7 @@ def retire_cosmetic_reviews(c: sqlite3.Connection) -> None:
 def transcript_feedback(store: Store, window: list[Segment]) -> tuple[set[tuple[str, str]], str]:
     rows = store._query(
         "SELECT old_word, new_word, before, proposed, after, status FROM ctx_transcript_reviews"
-        " WHERE status IN ('accepted','rejected') AND actor <> 'locket-filter' ORDER BY id DESC LIMIT 100", (),
+        " WHERE status IN ('accepted','rejected','automatic') AND actor <> 'locket-filter' ORDER BY id DESC LIMIT 100", (),
     )
     texts = "\n".join(seg.text for seg in window)
     approved: set[tuple[str, str]] = set()
@@ -220,17 +218,18 @@ _MINOR = re.compile(r"错别字|标点|口吃|重复字|通顺|语病|语气词|
 
 
 def _correction_action(old: str, new: str, reason: str, kind: str, confidence: Any, learned: bool) -> str:
-    """Uncertain cosmetic suggestions stay out of both the reading and the inbox."""
-    high = type(confidence) in (float, int) and 0.95 <= confidence <= 1
-    if learned and high:
-        return "automatic"
-    if kind == "critical" or _IMPORTANT.search(reason):
-        return "pending"
-    if _PROTECTED.findall(old.lower()) != _PROTECTED.findall(new.lower()):
-        return "pending"
-    if not (kind == "minor" or _MINOR.search(reason)):
+    """Apply a model's valid transcript reading directly.
+
+    Transcript proposals are reversible readings layered over the immutable ASR
+    text. Requiring an inbox decision for names, dates or negations made routine
+    organization noisy. Structural validation still happens in
+    :func:`transcript_proposals`, while the owner can correct a reading later.
+    """
+    if not isinstance(old, str) or not isinstance(new, str):
         return "skip"
-    if not high or max(len(old), len(new)) > 24:
+    if not old.strip() or not new.strip() or old == new:
+        return "skip"
+    if type(confidence) in (float, int) and confidence < 0.7:
         return "skip"
     a, b = (re.sub(r"[\s，,、。；;：:]", "", word) for word in (old, new))
     if not a or not b:
@@ -248,7 +247,9 @@ def _correction_action(old: str, new: str, reason: str, kind: str, confidence: A
             return "automatic"
         if {left, right} <= {"", "的", "地", "得", "呃", "嗯"}:
             return "automatic"
-    return "skip"
+    # The organizer explicitly proposed this replacement. Keep it as a reading
+    # even when it changes a protected token or is a larger contextual rewrite.
+    return "automatic"
 
 
 def transcript_proposals(

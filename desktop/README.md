@@ -4,7 +4,7 @@
 
 ## 安装与录音
 
-在本机试用时，推荐先按[中文快速开始](../README.zh-CN.md#快速开始不需要硬件)中的命令行安装方式安装并启动本机后端，再把本客户端作为可选录音入口。这样可以绕过 Windows 和 macOS 未签名桌面包可能遇到的安装阻拦。如果 Locket 部署在远程电脑或云主机，则先部署后端，再到 **控制台 → 录音与设备 → 添加 Mac 或添加 Windows** 生成客户端授权链接。两种流程见[中文快速开始](../README.zh-CN.md#快速开始不需要硬件)和 [English quick start](../README.md#quick-start-no-hardware-needed)。
+在本机试用时，推荐先用 `install-recorder.ps1`（Windows）或 `install-recorder.sh`（macOS）命令行安装并启动本客户端，再在客户端内安装并启动本机后端。这样保留桌面端的一键流程，也能绕过直接打开 Windows 和 macOS 未签名桌面包时的安装阻拦。如果 Locket 部署在远程电脑或云主机，则先部署后端，再到 **控制台 → 录音与设备 → 添加 Mac 或添加 Windows** 生成客户端授权链接。两种流程见[中文快速开始](../README.zh-CN.md#快速开始不需要硬件)和 [English quick start](../README.md#quick-start-no-hardware-needed)。
 
 Mac 选择对应芯片的 ZIP，解压后打开 **Locket Recorder.app**。Windows 双击 **recorder-locket-windows-x64-setup.exe** 安装到当前用户的程序目录。安装时默认创建桌面快捷方式，并在开始菜单添加 **Locket Recorder**。点击「管理后台 → 卸载客户端」进入 **设置 → 应用 → 已安装的应用**，选择 Locket Recorder。便携版可打开解压目录。后端在本机控制台「系统与数据 → 隐私与通用」单独卸载。卸载会保留接入配置、待上传录音和本机模式的后端数据。
 

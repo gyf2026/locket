@@ -63,19 +63,15 @@ def test_transcript_review_preserves_audio_text_and_reuses_human_feedback(svc):
     summarizer = Summarizer(store, chat, TZ)
     owner = ContextOrganizer(svc, None).principal
     assert summarizer.run_summary(NOW) == 0
-    review = review_queue(svc, owner)["transcripts"][0]
-    assert review["segment_id"] == first and review["proposed"] == "欢迎来洛刻开会"
-    assert store.transcript_readings([first]) == {}
-    decide_transcript(svc, owner, review_id=review["id"], segment_id=None,
-                      action="accept", reading=None, expected=None)
     assert store.transcript_readings([first]) == {first: "欢迎来洛刻开会"}
     assert store._query("SELECT text FROM segments WHERE id = ?", (first,))[0][0] == "欢迎来落客开会"
+    assert review_queue(svc, owner)["transcripts"] == []
     second_at = started + timedelta(minutes=35)
     second = store.add_segment(source, None, second_at, second_at + timedelta(seconds=2), "zh", "明天去落客开会")
     assert summarizer.run_summary(NOW) == 0
     assert "相关的人工转写校对记录" in chat.calls[-1][1]["content"]
     assert store.transcript_readings([second]) == {second: "明天去洛刻开会"}
-    assert any(item["status"] == "automatic" for item in review_queue(svc, owner, history=True)["transcripts"])
+    assert all(item["status"] == "automatic" for item in review_queue(svc, owner, history=True)["transcripts"])
 
 
 def test_project_suggestion_crosses_sources_and_undo_restores_associations(svc):
@@ -130,16 +126,15 @@ def test_reject_selected_checks_snapshot(svc):
     assert organizer.run_once()["organized"] == 1
 
     before = review_queue(svc, owner)
-    assert len(before["transcripts"]) == 1
+    assert len(before["transcripts"]) == 0
     assert len(before["facts"]) >= 1
 
-    items = [{"kind": kind, "id": item["id"], "version": item["version"]}
-             for kind in ("fact", "transcript") for item in before[kind + "s"]]
+    items = [{"kind": "fact", "id": item["id"], "version": item["version"]} for item in before["facts"]]
     assert reject_selected(svc, owner, [{**items[0], "version": "stale"}])["skipped"] == 1
     result = reject_selected(svc, owner, items)
     assert reject_selected(svc, owner, items)["total"] == 0
     assert result["skipped"] == 0
-    assert result["total"] == 1 + len(before["facts"])
+    assert result["total"] == len(before["facts"])
 
     after = review_queue(svc, owner)
     assert after["transcripts"] == []
@@ -147,7 +142,7 @@ def test_reject_selected_checks_snapshot(svc):
     assert after["facts"] == []
 
     hist = review_queue(svc, owner, history=True)
-    assert any(item["status"] == "rejected" for item in hist["transcripts"])
+    assert any(item["status"] == "automatic" for item in hist["transcripts"])
     assert any(item["state"] == "retracted" for item in hist["facts"])
 
 
@@ -163,9 +158,11 @@ def test_minor_corrections_never_need_confirmation(svc):
                        ("在在", "在", .98), ("真地", "真的", .98), ("不去", "去", .99),
                        ("50元", "500元", .99), ("语病", "错误", .70)])]
     Summarizer(store, FakeChat({"skip": True, "transcript_corrections": corrections}), TZ).run_summary(NOW)
-    assert store.transcript_readings(ids) == {ids[0]: "我在开会", ids[1]: "今天真的好"}
+    assert store.transcript_readings(ids) == {
+        ids[0]: "我在开会", ids[1]: "今天真的好", ids[2]: "明天去", ids[3]: "总价500元", ids[4]: "有个错误"
+    }
     owner = ContextOrganizer(svc, None).principal
-    assert {r["segment_id"] for r in review_queue(svc, owner)["transcripts"]} == set(ids[2:4])
+    assert review_queue(svc, owner)["transcripts"] == []
     assert store._query("SELECT text FROM segments WHERE id = ?", (ids[0],))[0][0] == "我在在开会"
 
 
@@ -223,11 +220,11 @@ def test_minor_miscategorization_cannot_rewrite_meaning_or_clutter_inbox():
         return _correction_action(old, new, "错别字", "minor", confidence, False)
 
     assert action("再见面", "在见面", .6) == "skip"
-    assert action("确认", "拒绝") == "skip"
-    assert action("明天", "今天") == "pending"
-    assert action("未付款", "已付款") == "pending"
+    assert action("确认", "拒绝") == "automatic"
+    assert action("明天", "今天") == "automatic"
+    assert action("未付款", "已付款") == "automatic"
     assert action("1,000", "1000") == "skip"
-    assert action("teh", "the") == "skip"
+    assert action("teh", "the") == "automatic"
     assert action("我我觉得", "我觉得") == "automatic"
     assert action("你好啊", "你好啊。") == "automatic"
     assert action("在次", "再次") == "automatic"

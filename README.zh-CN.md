@@ -78,12 +78,12 @@
 
 ### 各平台使用方式
 
-- **Windows 11 试用**。推荐先在 PowerShell 里运行下方的交互式安装脚本，安装并启动本机后端，再用浏览器打开管理后台。这样可以避开未签名桌面客户端可能遇到的 SmartScreen 阻拦。完成模型设置后，再按需安装 Recorder 作为录音界面。
-- **macOS 试用**。推荐先在终端里运行下方的安装脚本，按提示选择转写、麦克风和模型运行库，再打开 `http://localhost:8765/`。这样不依赖未签名的 `Locket Recorder.app`。需要桌面录音时，再下载与处理器对应的 Recorder 压缩包（Apple Silicon 选 `arm64`，Intel 选 `x64`）。
+- **Windows 11 试用**。推荐先在 PowerShell 里运行 `install-recorder.ps1`，用命令行安装并启动 Recorder，再在 Recorder 中点击「在本地安装后端」。这样保留桌面端的一键体验，也避开直接双击未签名安装包可能遇到的 SmartScreen 阻拦。
+- **macOS 试用**。推荐先在终端里运行 `install-recorder.sh`，用命令行安装并启动 Recorder，再在 Recorder 中连接或安装本机后端。这样不需要直接打开可能被系统拦截的未签名 `Locket Recorder.app`。
 - **Linux 本机使用**。在终端运行下方的原生安装脚本，或按[源码安装](#从源码安装后端git)部署。服务启动后访问 `http://localhost:8765/`。需要电脑麦克风时，按发行版安装音频依赖并在控制台显式开启麦克风。
 - **Docker 使用**。安装 Docker Desktop 后按 [Docker](#docker) 部署。容器默认不能读取宿主机麦克风，适合 Agent、手机浏览器、音频文件和兼容设备输入。
 
-Windows 和 macOS 的试用者不需要预装 Git 或 Python，Recorder 会下载并校验本机后端。每位试用者单独安装时，数据默认只保存在自己的电脑上。
+Windows 和 macOS 的试用者不需要预装 Git 或 Python。Recorder 安装完成后会下载并校验本机后端。每位试用者单独安装时，数据默认只保存在自己的电脑上。
 
 ### 只接入 Agent
 
@@ -96,6 +96,20 @@ Windows 和 macOS 的试用者不需要预装 Git 或 Python，Recorder 会下�
 在「材料整理规则」中编辑「项目整理与归并」，或点击「更新整理规则」。要更新 MCP 指引，请进入「Agent 接入管理」，点击顶部的「更新 MCP 指引」。更新从 Locket 仓库 main 分支读取 JSON，保留本地自定义规则。只有「恢复仓库规则」会清除材料整理的自定义内容。MCP 上报、交接指引和兼容主题别名随策略刷新，新增工具或底层协议变更仍需升级后端。
 
 ### 可选的桌面录音客户端
+
+Windows 和 macOS 推荐通过命令行安装 Recorder，再由 Recorder 安装本机后端。Windows PowerShell 运行：
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install-recorder.ps1 | iex"
+```
+
+macOS 终端运行：
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/gyf2026/locket/main/install-recorder.sh | sh
+```
+
+打开 Recorder 后，选择「在本地安装后端」或「启动并连接本地后端」，再点击「打开管理后台」。
 
 1. 从 [GitHub 正式发行页](https://github.com/gyf2026/locket/releases/latest) 下载 **Locket Recorder**。macOS 选择 Apple Silicon（`arm64`）或 Intel（`x64`）对应的 ZIP，解压后打开 **Locket Recorder.app**。Windows 运行 `recorder-locket-windows-x64-setup.exe`。
 2. 查看「本地后端」状态。已运行时点击「连接本地后端」，已安装但未启动时点击「启动并连接本地后端」。如果未检测到安装，点击「在本地安装后端」并确认安装目录。客户端会下载并校验正式后端包，启动本机服务（`127.0.0.1:8765`）。
@@ -131,7 +145,7 @@ Windows，在 PowerShell 里运行：
 powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
 ```
 
-这是 Windows 和 macOS 试用的推荐入口。请在自己打开的 PowerShell 或终端窗口中运行，安装过程会显示下载、依赖和组件准备状态。脚本安装的是本机后端，不依赖桌面客户端签名。安装完成后按提示打开浏览器管理后台，再在控制台选择模型和功能。
+这是独立安装本机后端的备用入口。若希望先获得桌面端体验，请优先运行上面的 Recorder 安装命令，再在 Recorder 中安装后端。直接运行后端脚本适合服务器、没有桌面环境或桌面包被系统拦截的情况。
 
 脚本会按需安装 [uv](https://docs.astral.sh/uv/)（自带 Python 3.12），将 Locket 下载到 `~/Locket`（无需事先安装 git），安装依赖，然后启动并打开管理后台。Windows 首次只安装核心，后台启动完成后即可关闭终端。到「功能设置 → 模型设置 → 快速设置」选择场景，系统会安装缺少的运行库并准备推荐模型，在控制台设置模型、下载镜像和登录自启。再次运行脚本即可升级，数据、配置和密钥全部保留；如需自定义安装目录，可设置 `LOCKET_HOME`。
 
