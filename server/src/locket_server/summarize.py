@@ -865,6 +865,42 @@ class Summarizer:
                 break
         return out
 
+    def _all_person_notes(self, limit: int = 50) -> list[tuple[str, list[str], str, str]]:
+        """Return active people with non-empty notes: (name, confirmed_aliases, note, updated_at)."""
+        try:
+            rows = self.store._query(
+                "SELECT e.id, e.canonical_name, e.attrs, e.updated_at FROM ctx_entities e"
+                " WHERE e.kind = 'person' AND e.status = 'active' AND e.attrs LIKE '%note%'"
+                " ORDER BY e.updated_at DESC, e.id DESC LIMIT ?",
+                (max(1, min(limit * 2, 200)),),
+            )
+            alias_rows = self.store._query("SELECT entity_id, alias FROM ctx_aliases WHERE confirmed = 1")
+        except Exception:
+            return []
+        if not rows:
+            return []
+        aliases_by_id: dict[int, list[str]] = {}
+        for eid, alias in alias_rows:
+            aliases_by_id.setdefault(int(eid), []).append(str(alias))
+        out: list[tuple[str, list[str], str, str]] = []
+        for eid, canonical, attrs_raw, updated_at in rows:
+            try:
+                attrs = json.loads(attrs_raw or "{}")
+            except (TypeError, ValueError):
+                continue
+            note = str(attrs.get("note") or "").strip() if isinstance(attrs, dict) else ""
+            if not note:
+                continue
+            out.append((
+                str(canonical),
+                aliases_by_id.get(int(eid), [])[:6],
+                sanitize_text(note)[0][:120],
+                str(updated_at or ""),
+            ))
+            if len(out) >= limit:
+                break
+        return out
+
     # ---- 画像 ----
 
     def _review_start(self, job_name: str, now: datetime) -> datetime | None:
@@ -922,11 +958,22 @@ class Summarizer:
         facts = self.store.list_profile_facts(status="active", limit=100)
         global_facts = [fact for fact in facts if fact["scope_project_id"] is None]
         facts_changed = any(from_iso(fact["updated_at"]) >= start for fact in global_facts)
+        person_notes = self._all_person_notes()
+        person_notes_changed = False
+        for _, _, _, updated_at in person_notes:
+            if not updated_at:
+                continue
+            try:
+                if from_iso(updated_at) >= start:
+                    person_notes_changed = True
+                    break
+            except (TypeError, ValueError):
+                continue
         material = [item for item in material if item.kind != "activity"]
         corrections = [(item, reason) for item, reason in corrections if item.kind != "activity"]
         review = self.store.get_job(PROFILE_REVIEW_JOB)
         first_split = review is None or review.cursor != "split-v1"
-        if not (material or corrections or observations or facts_changed or (old and (force or first_split))):
+        if not (material or corrections or observations or facts_changed or person_notes_changed or (old and (force or first_split))):
             return 0
         target = target or now.astimezone(self.tz).date()
         content = self._profile_input(material, corrections, target)
@@ -1117,6 +1164,13 @@ class Summarizer:
                     f"- {auth}[{fact['category']}] {fact['statement']} (来源: {fact['source_name']}，观察时间: {fact['observed_at']})"
                 )
             sections.append("## 结构化用户画像事实\n" + "\n".join(fact_lines))
+        person_notes = self._all_person_notes()
+        if person_notes:
+            note_lines = []
+            for pname, aliases, note, _ in person_notes:
+                alias_part = f" [别名: {', '.join(aliases)}]" if aliases else ""
+                note_lines.append(f"- {sanitize_text(pname)[0]}{alias_part}：{note}")
+            sections.append("## 已知人物与关系备注\n" + "\n".join(note_lines))
         return "\n\n".join(sections)
 
     def _material_line(self, m: MemoryItem, fixed: dict[str, str], target: date) -> str:

@@ -2604,19 +2604,34 @@ class ContextService:
                       formal: bool = False) -> dict[str, Any]:
         vis = self._require_read(p)
         rows = self.repo.q("SELECT * FROM ctx_entities WHERE status = 'active' ORDER BY updated_at DESC LIMIT 500")
+        qn = norm(text) if text else ""
         out = []
         for r in rows:
             if kind and r["kind"] != kind:
                 continue
-            if text and norm(text) not in r["norm_name"]:
-                continue
-            if not self.resolver._has_visible_or_no_facts(int(r["id"]), vis):
+            eid = int(r["id"])
+            aliases_rows = self.repo.aliases(eid) if qn else None
+            if qn:
+                matched = qn in r["norm_name"]
+                if not matched and aliases_rows:
+                    matched = any(a["confirmed"] and qn in norm(a["alias"]) for a in aliases_rows)
+                if not matched and not vis.bounded:
+                    try:
+                        attrs = json.loads(r["attrs"] or "{}") if r["attrs"] else {}
+                    except (TypeError, ValueError):
+                        attrs = {}
+                    note = str(attrs.get("note") or "").strip() if isinstance(attrs, dict) else ""
+                    if note and qn in norm(note):
+                        matched = True
+                if not matched:
+                    continue
+            if not self.resolver._has_visible_or_no_facts(eid, vis):
                 continue
             b = self.resolver.brief(r, vis, formal=formal)
             if formal and "last_fact" not in b:
                 continue
             b["aliases_all"] = [{"alias": a["alias"], "confirmed": bool(a["confirmed"])}
-                                for a in self.repo.aliases(int(r["id"]))]
+                                for a in (aliases_rows if aliases_rows is not None else self.repo.aliases(eid))]
             out.append(b)
         return {"entities": out[: max(1, min(limit, 200))]}
 

@@ -582,3 +582,46 @@ def test_review_fixes_retry_hints_and_sensitive_edit_scope(
     apply_term_propagation(store, ctx, limited_admin, old_term="互汇宝", new_term="沪惠保")
     assert "互汇宝" in store._query("SELECT statement FROM ctx_facts WHERE id = ?", (f_sens,))[0][0]
     assert "沪惠保" in store._query("SELECT statement FROM ctx_facts WHERE id = ?", (f_norm,))[0][0]
+
+
+def test_person_notes_in_profile_search_and_organizer_quota(
+    store: Store, ctx: ContextService, owner: Principal,
+) -> None:
+    now = utcnow()
+    # 1. Seed 55 projects so a regular top-50 query would push the person out.
+    for i in range(55):
+        _seed_entity(store, f"项目{i:02d}", "project")
+
+    eid = _seed_entity(store, "方老师", "person", {"note": "我的声乐老师，负责合唱团排练"})
+    _seed_fact(store, ctx, "方老师周六上课", origin="organizer_inferred", entity_ids=[eid], event_at=now)
+    with store._tx() as c:
+        ctx.repo.add_alias(c, eid, "老方", origin="user", confirmed=True)
+
+    # Organizer keeps annotated people even when 55 active projects exist.
+    org = ContextOrganizer(ctx, None)
+    block, _ = org._known_entities_block()
+    assert "方老师" in block and "[备注: 我的声乐老师，负责合唱团排练]" in block
+
+    # Daily profile input includes person notes and note change alone triggers profile write.
+    prof_chat = _StubChat({"narrative": "近期跟声乐老师方老师保持合唱团排练。", "facts": []})
+    summ = Summarizer(store, prof_chat, SH)
+    prof_input = summ._profile_input([], [], now.date())
+    assert "## 已知人物与关系备注" in prof_input
+    assert "方老师 [别名: 老方]：我的声乐老师，负责合唱团排练" in prof_input
+    wrote = summ._write_profile(now, now - timedelta(hours=1), [], [], force=False)
+    assert wrote == 1
+
+    # resolve_entity / list_entities / query_facts match relationship terms in attrs.note.
+    resolved = ctx.resolve_entity(owner, "声乐老师")
+    assert any(cand["id"] == eid for cand in (resolved["resolution"].get("candidates") or []))
+    listed = ctx.list_entities(owner, text="声乐老师")
+    assert [e["id"] for e in listed["entities"]] == [eid]
+    queried = ctx.query_facts(owner, text="声乐老师")
+    assert any("方老师周六上课" in h["statement"] for h in queried["hits"])
+
+    # Bounded token must not match facts via person notes.
+    proj_id = _seed_entity(store, "BoundedProj", "project")
+    _seed_fact(store, ctx, "方老师讨论BoundedProj", ftype="progress", entity_ids=[eid, proj_id], event_at=now)
+    bounded = Principal(name="bounded", scopes=frozenset({"work:read"}), projects=frozenset({proj_id}))
+    bounded_q = ctx.query_facts(bounded, text="声乐老师")
+    assert bounded_q["hits"] == []

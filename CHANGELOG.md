@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.55] - 2026-12-21
+
+- Included active people's relationship notes (`attrs.note`) in daily profile generation and triggered profile refresh when notes change.
+- Kept annotated people in the organizer's known-entities block even when there are more than 50 active projects.
+- Enabled relationship-note matching in `resolve_entity`, `list_entities`, and `query_facts` keyword search for non-bounded callers.
+
 ## [1.7.54] - 2026-12-21
 
 - Added cross-layer propagation for corrections and person updates while keeping raw transcripts/reports immutable and protecting human-edited records by default.

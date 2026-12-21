@@ -208,6 +208,14 @@ class Resolver:
                 j = _jaccard(n, en)
                 if j >= NEAR_JACCARD:
                     near[int(e["id"])] = max(near.get(int(e["id"]), 0), j)
+            if not vis.bounded and len(n) >= 2 and e["kind"] == "person":
+                try:
+                    attrs = json.loads(e["attrs"] or "{}") if e["attrs"] else {}
+                except (TypeError, ValueError):
+                    attrs = {}
+                note = str(attrs.get("note") or "").strip() if isinstance(attrs, dict) else ""
+                if note and n in norm(note):
+                    near[int(e["id"])] = max(near.get(int(e["id"]), 0), 0.75)
         for a in aliases:
             eid = int(a["entity_id"])
             if eid not in by_id:

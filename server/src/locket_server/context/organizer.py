@@ -452,6 +452,23 @@ class ContextOrganizer:
             " AND NOT EXISTS (SELECT 1 FROM ctx_fact_privacy WHERE fact_id = f.id)))"
             " ORDER BY (e.kind = 'project') DESC, e.updated_at DESC LIMIT 50",
         )
+        # Ensure annotated people are never pushed out of context when there are many projects.
+        seen_eids = {int(e["id"]) for e in ents}
+        extra_people = self.ctx.repo.q(
+            "SELECT e.id, e.kind, e.canonical_name, e.attrs,"
+            " (SELECT f.statement FROM ctx_fact_entities fe JOIN ctx_facts f ON f.id = fe.fact_id"
+            " WHERE fe.entity_id = e.id AND f.state IN ('confirmed','done') AND f.sensitivity = 'normal'"
+            " AND NOT EXISTS (SELECT 1 FROM ctx_fact_privacy WHERE fact_id=f.id)"
+            " ORDER BY f.event_at DESC, f.id DESC LIMIT 1) AS context"
+            " FROM ctx_entities e WHERE e.status = 'active' AND e.kind = 'person'"
+            " AND json_valid(e.attrs) AND length(trim(COALESCE(json_extract(e.attrs, '$.note'), ''))) > 0"
+            " AND (NOT EXISTS (SELECT 1 FROM ctx_fact_entities fe WHERE fe.entity_id = e.id)"
+            " OR EXISTS (SELECT 1 FROM ctx_fact_entities fe JOIN ctx_facts f ON f.id = fe.fact_id"
+            " WHERE fe.entity_id = e.id AND f.sensitivity = 'normal' AND f.state <> 'retracted'"
+            " AND NOT EXISTS (SELECT 1 FROM ctx_fact_privacy WHERE fact_id = f.id)))"
+            " ORDER BY e.updated_at DESC LIMIT 30",
+        )
+        ents = [*ents, *(row for row in extra_people if int(row["id"]) not in seen_eids)]
         alias_map: dict[int, list[str]] = {}
         for r in self.ctx.repo.q("SELECT entity_id, alias FROM ctx_aliases WHERE confirmed = 1 ORDER BY id"):
             alias_map.setdefault(int(r["entity_id"]), []).append(str(r["alias"]))

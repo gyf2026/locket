@@ -98,13 +98,33 @@ def keyword_ids(repo, scope, args, groups, vis):
                         WHERE e.fact_id=s.id AND m.source_type='agent' AND instr(m.body,'{"turn":')>0)"""
     all_tokens = list(dict.fromkeys(t for group in groups for t in group))
     terms_match = " OR ".join("instr(lower(k.terms),?)" for _ in all_tokens)
+    note_filter = ""
+    note_params: list[Any] = []
+    if all_tokens and not vis.bounded:
+        note_conds = " OR ".join(
+            "instr(lower(COALESCE(CASE WHEN json_valid(e.attrs) THEN json_extract(e.attrs, '$.note') END, '')), ?)"
+            for _ in all_tokens
+        )
+        note_filter = (
+            " OR EXISTS (SELECT 1 FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id"
+            f" WHERE fe.fact_id = s.id AND e.kind = 'person' AND e.status = 'active' AND ({note_conds}))"
+        )
+        note_params = list(all_tokens)
     sql = f"""WITH scoped AS ({scope})
-        SELECT s.id, s.statement, k.terms FROM scoped s
+        SELECT s.id, s.statement, k.terms,
+          COALESCE((SELECT group_concat(CASE WHEN json_valid(e.attrs) THEN json_extract(e.attrs, '$.note') END, char(10))
+            FROM ctx_fact_entities fe JOIN ctx_entities e ON e.id = fe.entity_id
+            WHERE fe.fact_id = s.id AND e.kind = 'person' AND e.status = 'active' AND ?), '') AS person_notes
+        FROM scoped s
         LEFT JOIN ctx_fact_search k ON k.fact_id=s.id AND ? AND (? OR k.sensitive=0) {extras}
-        WHERE ({condition}) OR (k.terms <> '' AND ({terms_match})) ORDER BY s.event_at DESC, s.id DESC"""
+        WHERE ({condition}) OR (k.terms <> '' AND ({terms_match})){note_filter} ORDER BY s.event_at DESC, s.id DESC"""
     scores = []
-    for row in repo.q(sql, [*args, not vis.bounded, vis.sensitive, *values, *short, *all_tokens]):
-        body = row["statement"].casefold() + "\n" + (row["terms"] or "").casefold()
+    for row in repo.q(sql, [*args, int(not vis.bounded), not vis.bounded, vis.sensitive, *values, *short, *all_tokens, *note_params]):
+        body = (
+            row["statement"].casefold()
+            + "\n" + (row["terms"] or "").casefold()
+            + "\n" + (row["person_notes"] or "").casefold()
+        )
         count = sum(any(t in body for t in group) for group in groups)
         if count:
             scores.append((count, int(row["id"])))
