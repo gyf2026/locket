@@ -543,7 +543,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             p, offset=_query_opt_int(b, "offset") or 0, overview_tz=s.tz if b.get("view") == "overview" else None,
             entity_id=_query_opt_int(b, "entity_id"), limit=_query_opt_int(b, "limit") or 10,
         )),
-        ("POST", "/insights/refresh", lambda p, b: a.refresh_insights(p)),
+        ("POST", "/insights/refresh", lambda p, b: a.refresh_insights(p, async_mode=bool(_bool(b, "async")))),
         ("POST", "/context/review/auto_decide", lambda p, b: _auto_decide_reviews(a, s, p, b)),
         ("POST", "/merge", lambda p, b: a.set_merge(p, _bool(b, "enabled"), b.get("min_similarity"))),
         ("POST", "/network", lambda p, b: a.set_network(p, bool(_bool(b, "enabled")))),
@@ -665,7 +665,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             p, _str(b, "status") or "pending")),  # fmt: skip
         ("POST", "/projects/merge_suggestions/resolve", lambda p, b: a.resolve_merge_suggestion(
             p, _int(b, "id"), str(b.get("action", "")), _opt_int(b, "target_id"))),  # fmt: skip
-        ("POST", "/projects/organize", lambda p, b: a.organize_projects_now(p)),
+        ("POST", "/projects/organize", lambda p, b: a.organize_projects_now(p, async_mode=bool(_bool(b, "async")))),
         ("GET", "/profile/facts", lambda p, b: a.list_profile_facts(
             p, _str(b, "category"), _str(b, "status") or "active", _query_opt_int(b, "project_id"))),  # fmt: skip
         ("POST", "/profile/facts/upsert", lambda p, b: a.upsert_profile_fact(
@@ -745,10 +745,19 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
             p, _str(b, "kind") or "", background=bool(_bool(b, "background")))),
         ("POST", "/search_settings/download", lambda p, b: a.download_search_model(p)),
         ("POST", "/organize/history", lambda p, b: a.reorganize_all(
-            p, mode="preserve_user" if _str(b, "mode") is None else (_str(b, "mode") or ""))),
+            p, mode="preserve_user" if _str(b, "mode") is None else (_str(b, "mode") or ""),
+            async_mode=bool(_bool(b, "async")))),
         ("POST", "/organize", lambda p, b: a.organize_now(
-            p, scope="all" if _str(b, "scope") is None else (_str(b, "scope") or ""))),
-        ("POST", "/memories/reorganize", lambda p, b: a.reorganize_memory(p, _str(b, "id") or "")),
+            p, scope="all" if _str(b, "scope") is None else (_str(b, "scope") or ""),
+            async_mode=bool(_bool(b, "async")))),
+        ("POST", "/organize/queue/pause", lambda p, b: a.pause_organize_queue(
+            p, task_id=_str(b, "id"), all_tasks=bool(_bool(b, "all") or not _str(b, "id")))),
+        ("POST", "/organize/queue/resume", lambda p, b: a.resume_organize_queue(
+            p, task_id=_str(b, "id"), all_tasks=bool(_bool(b, "all") or not _str(b, "id")))),
+        ("POST", "/organize/queue/cancel", lambda p, b: a.cancel_organize_queue(
+            p, task_id=_str(b, "id"), all_tasks=bool(_bool(b, "all") or not _str(b, "id")))),
+        ("POST", "/memories/reorganize", lambda p, b: a.reorganize_memory(
+            p, _str(b, "id") or "", async_mode=bool(_bool(b, "async")))),
         # 备份与回收站
         ("GET", "/backups", lambda p, b: a.list_backups(p)),
         ("POST", "/backups/create", lambda p, b: a.create_backup(p)),
@@ -821,6 +830,9 @@ def _forget_range(service: MemoryService, p: Principal, body: dict[str, Any]) ->
 def admin_router(admin: AdminService, store: Store, service: MemoryService) -> APIRouter:
     router = APIRouter()
     shared_snapshot: dict[str, Any] = {"at": -1.0, "json": ""}  # 所有状态流共用;内容与调用方身份无关
+    llm_queue = getattr(admin.rt, "llm_queue", None)
+    if llm_queue is not None:
+        llm_queue.set_on_change(lambda: shared_snapshot.__setitem__("at", -1.0))
     for method, path, fn in admin_routes(admin, service):
         _add(router, store, method, "/api/admin" + path, fn, max_body=MAX_ASK_BODY if path == "/ask" else MAX_BODY)
 

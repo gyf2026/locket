@@ -156,6 +156,7 @@ export function JournalApp({
           onOpenQuickNote={onOpenQuickNote}
         />;
         return <JournalTimeline key={r.hash} view={r.view} params={r.params} refreshSignal={combinedRefresh}
+          queueItems={live.organize?.queue?.items} onRefreshQueue={() => void live.refreshNow()}
           onInspect={handleInspect} onOpenQuickNote={onOpenQuickNote} />;
       case "ask":
         return <AskView live={live} onInspect={handleInspect} />;
@@ -173,6 +174,7 @@ export function JournalApp({
           onOpenMemory={openMemory} onChange={onOrganized} />;
       case "conversations":
         return <JournalTimeline key={r.hash} view={r.view} params={r.params} refreshSignal={combinedRefresh}
+          queueItems={live.organize?.queue?.items} onRefreshQueue={() => void live.refreshNow()}
           onInspect={handleInspect} />;
       case "people":
         return <JournalPeople refreshSignal={combinedRefresh} />;

@@ -31,6 +31,7 @@ from .errors import ERROR_HEADER, RECORDING_MESSAGES, code_for_status, json_erro
 from .ingest import AudioSource, Ingest, SourceUnavailable
 from .input_worker import database
 from .llm import ChatClient, build_chat_client
+from .llm_queue import LLMTaskQueue, TaskCancelled
 from .mcp_server import build_mcp, http_routes
 from .narration import Narration
 from .plugins import BackgroundJob, PluginRegistry, default_registry, release_component
@@ -101,6 +102,7 @@ class Runtime:
     injected_asr: ASR | None = None
     narration: Narration | None = None
     registry: PluginRegistry = field(default_factory=default_registry)
+    llm_queue: LLMTaskQueue = field(default_factory=LLMTaskQueue)
 
     def __post_init__(self):
         self._apply_lock = threading.RLock()
@@ -504,12 +506,39 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     async def summarize() -> None:
         if rt.ingest.pipeline.enabled:
             await database(rt.ingest.pipeline.flush_upload_queue, force=False)
-        result = await database(rt.summarizer.tick, utcnow(), run_reviews=False)
-        if result["summaries"] and await database(rt.store.summary_refresh_count):
+        if rt.summarizer.chat is None or rt.llm_queue.all_paused:
+            return
+
+        def _has_summary_work() -> bool:
+            return bool(
+                rt.summarizer.flush_next_tick
+                or rt.summarizer.pending() > 0
+                or rt.store.summary_refresh_count() > 0
+                or rt.store.summary_user_merges()
+                or rt.store.unorganized_corrections()
+            )
+
+        if not await database(_has_summary_work):
+            return
+        task = rt.llm_queue.submit(
+            "transcripts",
+            "整理录音转写",
+            lambda ctrl: rt.summarizer.tick(utcnow(), run_reviews=False, control=ctrl),
+            conflicts={"transcripts"},
+            trigger="auto",
+            dedupe_active_key="auto:transcripts",
+        )
+        if task is None:
+            return
+        try:
+            result = await database(rt.llm_queue.wait, task)
+        except TaskCancelled:
+            return
+        if result and result.get("summaries") and await database(rt.store.summary_refresh_count):
             summary_wake.set()
         else:
             review_wake.set()
-        if result["summaries"]:
+        if result and result.get("summaries"):
             log.info("整理完成: 新摘要 %s 条", result["summaries"])
 
     def _schedule_context_retry(delay_s: int) -> None:
@@ -539,37 +568,112 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
         insights_retry_handle = loop.call_later(max(1, delay_s), _fire)
 
     async def organize_context() -> None:
-        if rt.context_organizer is not None:
-            await database(sync_voice_memories, rt.service.context)
-            ctx_res = await database(rt.context_organizer.tick, utcnow())
-            if ctx_res.get("organized") or ctx_res.get("failed"):
-                context_wake.set()
-            elif ctx_res.get("calibration_retry_s"):
-                _schedule_context_retry(int(ctx_res["calibration_retry_s"]))
-            if ctx_res.get("organized"):
-                log.info("上下文整理完成: %s 条材料", ctx_res["organized"])
+        if rt.context_organizer is None or rt.context_organizer.chat is None or rt.llm_queue.all_paused:
+            return
+        await database(sync_voice_memories, rt.service.context)
+
+        def _has_context_work() -> bool:
+            if rt.context_organizer.probe_at:
+                return utcnow() >= rt.context_organizer.probe_at
+            if rt.store.pending_context_material_count() > 0:
+                return True
+            now_iso = to_iso(utcnow())
+            due_retry = rt.store._query(
+                "SELECT 1 FROM ctx_materials m JOIN ctx_material_retries r ON r.material_id = m.id"
+                " WHERE m.organize_state = 'failed' AND r.retry_at <= ?"
+                " AND m.id NOT IN (SELECT material_id FROM ctx_material_ignores) LIMIT 1",
+                (now_iso,),
+            )
+            if due_retry:
+                return True
+            due_session = rt.store._query(
+                "SELECT 1 FROM ctx_agent_report_summaries WHERE summary = '' AND (retry_at = '' OR retry_at <= ?) LIMIT 1",
+                (now_iso,),
+            )
+            if due_session:
+                return True
+            due_proj = rt.store._query(
+                "SELECT 1 FROM ctx_agent_project_summaries WHERE retry_at != '' AND retry_at <= ? LIMIT 1",
+                (now_iso,),
+            )
+            return bool(due_proj)
+
+        if not await database(_has_context_work):
+            return
+        task = rt.llm_queue.submit(
+            "materials",
+            "整理新材料",
+            lambda ctrl: rt.context_organizer.tick(utcnow(), control=ctrl),
+            conflicts={"materials"},
+            trigger="auto",
+            dedupe_active_key="auto:materials",
+        )
+        if task is None:
+            return
+        try:
+            ctx_res = await database(rt.llm_queue.wait, task)
+        except TaskCancelled:
+            return
+        if not ctx_res:
+            return
+        if ctx_res.get("organized") or ctx_res.get("failed"):
+            context_wake.set()
+        elif ctx_res.get("calibration_retry_s"):
+            _schedule_context_retry(int(ctx_res["calibration_retry_s"]))
+        if ctx_res.get("organized"):
+            log.info("上下文整理完成: %s 条材料", ctx_res["organized"])
 
     async def organize_work() -> None:
-        if rt.work_organizer is not None:
-            work_res = await database(rt.work_organizer.tick, utcnow())
-            if work_res.get("organized") or work_res.get("suggestions"):
-                log.info(
-                    "工作项目整理完成: 更新 %s 个项目, 新合并建议 %s 条",
-                    work_res.get("organized"),
-                    work_res.get("suggestions"),
-                )
+        if rt.work_organizer is None or rt.work_organizer.chat is None or rt.llm_queue.all_paused:
+            return
+        if not await database(rt.store.projects_needing_organize, 1):
+            return
+        task = rt.llm_queue.submit(
+            "projects",
+            "整理工作项目",
+            lambda ctrl: rt.work_organizer.tick(utcnow(), control=ctrl),
+            conflicts={"projects"},
+            trigger="auto",
+            dedupe_active_key="auto:projects",
+        )
+        if task is None:
+            return
+        try:
+            work_res = await database(rt.llm_queue.wait, task)
+        except TaskCancelled:
+            return
+        if work_res and (work_res.get("organized") or work_res.get("suggestions")):
+            log.info(
+                "工作项目整理完成: 更新 %s 个项目, 新合并建议 %s 条",
+                work_res.get("organized"),
+                work_res.get("suggestions"),
+            )
 
     async def review_projects() -> None:
         from .context.project_review import review_daily
         await database(review_daily, rt.context_organizer, utcnow())
 
     async def run_proactive_insights() -> None:
-        if rt.proactive_insights is not None and not os.environ.get("PYTEST_CURRENT_TEST"):
-            res = await database(rt.proactive_insights.run_once)
-            if res.get("ran"):
-                log.info("全局主动洞察更新完成: %s 条", res.get("generated", 0))
-            elif res.get("skipped") == "debounce":
-                _schedule_insights_retry(int(res.get("retry_after_s") or 21))
+        if rt.proactive_insights is None or os.environ.get("PYTEST_CURRENT_TEST") or rt.llm_queue.all_paused:
+            return
+        task = rt.llm_queue.submit(
+            "insights",
+            "更新值得留意",
+            lambda _ctrl: rt.proactive_insights.run_once(),
+            conflicts={"insights"},
+            trigger="auto",
+            dedupe_active_key="auto:insights",
+        )
+        if task is None:
+            return
+        try:
+            res = await database(rt.llm_queue.wait, task)
+        except TaskCancelled:
+            return
+        if res and res.get("ran"):
+            log.info("全局主动洞察更新完成: %s 条", res.get("generated", 0))
+        elif res and res.get("skipped") == "debounce":
+            _schedule_insights_retry(int(res.get("retry_after_s") or 21))
 
     async def review_journal() -> None:
         if profiles := await database(rt.summarizer.review_tick, utcnow()):
@@ -685,6 +789,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
                     rt.service.context.wake_organizer = None
                     rt.service.context.wake_insights = None
                     rt.summarizer.wake_history = None
+                    rt.llm_queue.shutdown()
                     if context_retry_handle is not None:
                         context_retry_handle.cancel()
                     if insights_retry_handle is not None:

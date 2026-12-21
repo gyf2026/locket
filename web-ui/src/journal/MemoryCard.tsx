@@ -44,7 +44,8 @@ export interface MemoryCardProps {
   onToggleSelect?: (id: string, checked: boolean) => void;
   onInspect: (item: MemoryItem, tab: InspectorTab) => void;
   onDeleted?: (id: string) => void;
-  onReorganized?: (result: { memory_id: string; memory_ids: string[]; count: number; split: boolean }) => void;
+  onReorganized?: (result?: { memory_id: string; memory_ids?: string[]; count?: number; split?: boolean; queued?: boolean }) => void;
+  reorganizeStatus?: string;
   onTagClick?: (type: "topic" | "person", name: string) => void;
   onSourceClick?: (source: string) => void;
   timelineHeading?: ReactNode;
@@ -62,6 +63,7 @@ export const MemoryCard = memo(function MemoryCard({
   onInspect,
   onDeleted,
   onReorganized,
+  reorganizeStatus,
   onTagClick,
   onSourceClick,
   timelineHeading,
@@ -239,16 +241,18 @@ export const MemoryCard = memo(function MemoryCard({
     try {
       const res = await apiPost<{
         ok: boolean;
+        queued?: boolean;
         memory_id: string;
-        memory_ids: string[];
-        count: number;
-        split: boolean;
-      }>("/api/admin/memories/reorganize", { id: item.id });
-      toast(
-        res.split
-          ? t("已重新整理，拆分为 {0} 条记忆", res.count)
-          : t("已重新整理该条录音记忆"),
-      );
+        task?: { status: string };
+        queue?: { all_paused: boolean };
+      }>("/api/admin/memories/reorganize", { id: item.id, async: true });
+      if (res.queue?.all_paused) {
+        toast(t("队列已暂停，任务已加入队列"));
+      } else if (res.task?.status === "queued") {
+        toast(t("已加入整理队列，等待重新整理"));
+      } else {
+        toast(t("已开始重新整理该条录音记忆"));
+      }
       onReorganized?.(res);
     } catch (err) {
       showError(err);
@@ -478,16 +482,24 @@ export const MemoryCard = memo(function MemoryCard({
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={reorganizing || deleting}
+                disabled={reorganizing || deleting || Boolean(reorganizeStatus)}
                 onClick={() => void handleReorganize()}
               >
-                <RotateCw className={`h-3.5 w-3.5 ${reorganizing ? "motion-safe:animate-spin" : ""}`.trim()} aria-hidden="true" />
-                <span>{reorganizing ? t("重新整理中…") : t("重新整理")}</span>
+                <RotateCw className={`h-3.5 w-3.5 ${(reorganizing || reorganizeStatus === "running") ? "motion-safe:animate-spin" : ""}`.trim()} aria-hidden="true" />
+                <span>
+                  {reorganizeStatus === "paused"
+                    ? t("已暂停")
+                    : reorganizeStatus === "queued"
+                      ? t("排队中…")
+                      : (reorganizing || reorganizeStatus === "running" || reorganizeStatus === "cancelling")
+                        ? t("重新整理中…")
+                        : t("重新整理")}
+                </span>
               </Button>
               <Button
                 size="sm"
                 variant="danger-ghost"
-                disabled={deleting || reorganizing}
+                disabled={deleting || reorganizing || Boolean(reorganizeStatus)}
                 onClick={() => void handleDelete()}
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />

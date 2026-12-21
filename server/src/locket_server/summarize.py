@@ -16,6 +16,7 @@ from typing import Any, Callable
 from .context.review import fact_feedback, transcript_feedback, transcript_proposals
 from .corrections import contains_term, normalized, unique_aliases
 from .llm import ChatClient, LLMError
+from .llm_queue import TaskCancelled, TaskControl
 from .memory_rules import DEFAULT_MEMORY_RULES
 from .phonetics import suggestions
 from .sanitize import sanitize_text
@@ -68,7 +69,7 @@ SUMMARY_PROMPT = """你是用户的私人记忆整理助手。下面是用户多
 - 无可整理内容时输出 {{"skip": true}}。"""
 
 CONTINUATION_PROMPT_GUIDE = (
-    "\n- 若输入同时提供了「上一阶段整理（同一输入源）」，请结合语义判断新转写与上一阶段是否为同一场谈话/同一场景的接续：\n"
+    "\n- 若输入同时提供了「上一阶段整理」，请结合语义判断新转写与上一阶段是否为同一场谈话/同一场景的接续：\n"
     '  1. 完全属于新话题或新场景：按上述标准格式输出单个 JSON 对象（可附加 "continuation": "none"）；若这段新转写本身包含多个互不相关的独立场景（包括同一时段不同来源的不同场景），输出 {"items": [{"sources": ["来源名"], "start_line": 起始行号, "end_line": 结束行号, ...}, ...]} 进行切分；其中与上一阶段属于同一场景的那一项可加 "merge_previous": true（最多一项），系统会把它并入上一阶段，该项需给出覆盖「上一阶段 + 本项新增转写」的完整内容。\n'
     '  2. 整段新转写都是上一阶段的接续：输出 {"continuation": "merge", ...}，并给出覆盖「上一阶段 + 新增转写」完整内容的 title、summary、topics、people、keywords 及相应待办/决定字段。\n'
     '  3. 前半部分延续上一阶段、从某一行开始明显切入新场景：输出 {"continuation": "split", "split_before_line": 新场景起始行号, "merged": {...合并到上一阶段的完整对象...}, "new_items": [{"start_line": 起始行号, "end_line": 结束行号, ...}]}。'
@@ -149,8 +150,18 @@ class Summarizer:
         self.ignore = ignore
         self.rules = rules if rules is not None else DEFAULT_MEMORY_RULES
         self.lock = threading.Lock()  # 定时整理和「立即整理」不同时调用模型
+        self._reorg_locks_guard = threading.Lock()
+        self._reorg_locks: dict[int, threading.Lock] = {}
         self.flush_next_tick = False
         self.wake_history: Callable[[], None] | None = None
+
+    def _memory_lock(self, memory_id: int) -> threading.Lock:
+        with self._reorg_locks_guard:
+            lock = self._reorg_locks.get(memory_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._reorg_locks[memory_id] = lock
+            return lock
 
     def queue_rule_history(self, sections: set[str]) -> None:
         with self.store._tx() as c:
@@ -266,14 +277,20 @@ class Summarizer:
             )
         return {"deleted_memories": len(del_mids), "queued_user_merges": len(user_merge_queue)}
 
-    def tick(self, now: datetime, *, run_reviews: bool = True) -> dict[str, int | None | bool]:
+    def tick(
+        self, now: datetime, *, run_reviews: bool = True, control: TaskControl | None = None,
+    ) -> dict[str, int | None | bool]:
         """定时任务。正在手动整理时本轮跳过。"""
         if not self.lock.acquire(blocking=False):
             return {"summaries": None, "profiles": None, "busy": True}
         try:
             # 手动全量整理与立即整理一样，无需等待最近一段转写静默。
             flush, self.flush_next_tick = self.flush_next_tick, False
-            summaries = self.run_summary(now, settle=timedelta(0)) if flush else self.run_summary(now)
+            summaries = (
+                self.run_summary(now, settle=timedelta(0), control=control)
+                if flush
+                else self.run_summary(now, control=control)
+            )
             return {"summaries": summaries, "profiles": self._review_if_due(now) if run_reviews else None}
         finally:
             self.lock.release()
@@ -286,21 +303,33 @@ class Summarizer:
         finally:
             self.lock.release()
 
-    def organize_now(self, now: datetime) -> dict[str, int | None]:
+    def organize_now(self, now: datetime, *, control: TaskControl | None = None) -> dict[str, int | None]:
         """立即整理:最后一段也不再等对话结束;再用今天的记忆更新画像。"""
         with self.lock:
-            summaries = self.run_summary(now, settle=timedelta(0))
+            if control is not None:
+                control.checkpoint()
+            summaries = self.run_summary(now, settle=timedelta(0), control=control)
+            if control is not None:
+                control.checkpoint()
             profile = self.run_profile(now, day=now.astimezone(self.tz).date()) if summaries is not None else None
+            if control is not None:
+                control.checkpoint()
             recent_focus = self._review_recent_focus(now) if self.chat is not None else None
             return {"summaries": summaries, "profile": profile, "recent_focus": recent_focus}
 
-    def reorganize_memory(self, memory_id: int, now: datetime, *, editor: str = "owner") -> list[int] | str | None:
+    def reorganize_memory(
+        self, memory_id: int, now: datetime, *, editor: str = "owner", control: TaskControl | None = None,
+    ) -> list[int] | str | None:
         """重新整理单条录音摘要卡片对应的所有原始转写，必要时按来源和场景拆分为多条记忆。"""
         if self.chat is None:
             return None
-        if not self.lock.acquire(blocking=False):
+        mem_lock = self._memory_lock(memory_id)
+        if not mem_lock.acquire(blocking=False):
             return "busy"
         try:
+            if control is not None:
+                control.checkpoint()
+                control.set_progress("正在读取原始转写")
             found = self.store.get_items([f"m:{memory_id}"])
             existing = found[0] if found else None
             if existing is None or existing.kind not in ("summary", "conversation"):
@@ -315,7 +344,14 @@ class Summarizer:
             if not window:
                 return "no_segments"
             conversation = _is_conversation(window)
-            system_prompt = self._summary_prompt(conversation, has_previous=False, allow_split=len(window) >= 2)
+            distinct_sources = _distinct_sources(window)
+            multi_sources = distinct_sources if len(distinct_sources) >= 2 else None
+            system_prompt = self._summary_prompt(
+                conversation,
+                has_previous=False,
+                allow_split=len(window) >= 2 or len(distinct_sources) >= 2,
+                multi_sources=multi_sources,
+            )
             system_prompt += (
                 "\n- 这是用户主动触发的单条录音记忆重新整理。请仔细核对每行末尾的「来源:」与内容主题；"
                 "若包含不同设备在不同场景下互不相关的录音，或明显属于多个独立场景，"
@@ -326,31 +362,52 @@ class Summarizer:
             if feedback:
                 user_content = "相关的人工转写校对记录（含驳回）\n" + feedback + "\n\n" + user_content
             user_content = fact_feedback(self.store) + user_content
+            if control is not None:
+                control.checkpoint()
+                control.set_progress("正在调用整理模型")
             reply = self._ask(system_prompt, user_content)
+            if control is not None:
+                control.checkpoint()
             if reply is None:
                 return None
             data = parse_json_object(reply) or {"summary": reply}
             source_id = self.store.ensure_source(SYSTEM_SOURCE, "system")
             proposals = transcript_proposals(window, data.get("transcript_corrections"), approved)
             entries: list[tuple[list[Segment], str, str, str | None, dict[str, Any], dict[str, list[str]]]] = []
+            entry_allowed_sources: list[set[str] | None] = []
             raw_items = data.get("items")
             if isinstance(raw_items, list) and raw_items:
-                for s_segs, item_obj, s_lines in self._slice_items(window, 0, raw_items):
+                for s_segs, item_obj, s_lines, declared in self._slice_items_with_sources(window, 0, raw_items):
                     if item_obj.get("skip") or not s_segs:
                         continue
                     payload = self._build_memory_payload(item_obj, s_segs, lines=s_lines)
                     if payload[1]:
                         entries.append((s_segs, *payload))
+                        entry_allowed_sources.append(declared)
             elif not data.get("skip"):
-                payload = self._build_memory_payload(data, window)
-                if payload[1]:
-                    entries.append((window, *payload))
+                known_set = set(distinct_sources)
+                declared = _resolve_item_sources(data.get("sources"), known_set) if len(known_set) >= 2 else set()
+                if declared and declared < known_set:
+                    target_segs = [s for s in window if s.source in declared]
+                    target_lines = [idx for idx, s in enumerate(window, 1) if s.source in declared]
+                    if target_segs:
+                        payload = self._build_memory_payload(data, target_segs, lines=target_lines)
+                        if payload[1]:
+                            entries.append((target_segs, *payload))
+                            entry_allowed_sources.append(declared)
+                else:
+                    payload = self._build_memory_payload(data, window)
+                    if payload[1]:
+                        entries.append((window, *payload))
+                        entry_allowed_sources.append(declared or None)
             if not entries:
                 body = "这段转写没有提取到可整理的内容。"
                 details: dict[str, Any] = {}
                 entries.append((window, existing.kind, render_text(body, details), None, details, {}))
+                entry_allowed_sources.append(None)
             saved_ids = self.store.replace_summary_entries(
-                source_id, memory_id, window, now, entries, editor=editor, transcript_reviews=proposals,
+                source_id, memory_id, window, now, entries,
+                editor=editor, transcript_reviews=proposals, entry_allowed_sources=entry_allowed_sources,
             )
             if saved_ids is None:
                 return "conflict"
@@ -361,7 +418,7 @@ class Summarizer:
             self._post_organize_learning(window, proposals, all_infs, now)
             return saved_ids
         finally:
-            self.lock.release()
+            mem_lock.release()
 
     def pending(self) -> int:
         """还没整理的转写句数。"""
@@ -370,7 +427,9 @@ class Summarizer:
 
     # ---- 摘要 ----
 
-    def run_summary(self, now: datetime, settle: timedelta | None = None) -> int | None:
+    def run_summary(
+        self, now: datetime, settle: timedelta | None = None, *, control: TaskControl | None = None,
+    ) -> int | None:
         """返回新写入的摘要条数;未配置 LLM 或调用失败时返回 None。settle 覆盖「等对话结束」的时长。"""
         if self.chat is None:
             return None
@@ -378,13 +437,19 @@ class Summarizer:
         cursor = int(job.cursor) if job and job.cursor else 0
         segments = self.store.segments_after(cursor, limit=SUMMARY_SEGMENT_LIMIT, for_summary=True)
         attempted = False
+        cancelled = False
         error: str | None = None
 
         def organize(window: list[Segment], at: datetime, after: int, **kwargs: Any) -> int | None:
-            nonlocal attempted, error
+            nonlocal attempted, cancelled, error
+            if control is not None:
+                control.checkpoint()
             attempted = True
             try:
-                result = self._organize_window(window, at, after, **kwargs)
+                result = self._organize_window(window, at, after, control=control, **kwargs)
+            except TaskCancelled:
+                cancelled = True
+                raise
             except Exception:
                 error = "processing"
                 raise
@@ -395,51 +460,97 @@ class Summarizer:
         try:
             written = 0
             refresh_failed = False
-            for mid, revision in self.store.summary_refreshes():
-                window = [
-                    Segment(int(item.id[2:]), item.source, item.at, item.ended_at or item.at,
-                            item.language, item.text, item.speaker, item.speaker_label, bool(item.speaker_confirmed))
-                    for item in self.store.summary_transcript(f"m:{mid}", limit=SUMMARY_SEGMENT_LIMIT)
-                ]
-                refreshed = organize(window, now, cursor, refresh=(mid, revision))
+            refreshes = self.store.summary_refreshes()
+            for r_idx, (mid, revision) in enumerate(refreshes, 1):
+                if control is not None:
+                    control.checkpoint()
+                    control.set_progress(f"正在重整记忆 {r_idx}/{len(refreshes)}")
+                mem_lock = self._memory_lock(mid)
+                if not mem_lock.acquire(blocking=False):
+                    continue
+                try:
+                    window = [
+                        Segment(int(item.id[2:]), item.source, item.at, item.ended_at or item.at,
+                                item.language, item.text, item.speaker, item.speaker_label, bool(item.speaker_confirmed))
+                        for item in self.store.summary_transcript(f"m:{mid}", limit=SUMMARY_SEGMENT_LIMIT)
+                    ]
+                    refreshed = organize(window, now, cursor, refresh=(mid, revision))
+                finally:
+                    mem_lock.release()
                 if refreshed is None or refreshed < 0:
                     refresh_failed = refreshed is None
                     break
                 written += refreshed
-            for mid, expected_edited_at in self.store.summary_user_merges():
-                found = self.store.get_items([f"m:{mid}"])
-                existing = found[0] if found else None
-                window = [
-                    Segment(int(item.id[2:]), item.source, item.at, item.ended_at or item.at,
-                            item.language, item.text, item.speaker, item.speaker_label, bool(item.speaker_confirmed))
-                    for item in self.store.summary_transcript(f"m:{mid}", limit=SUMMARY_SEGMENT_LIMIT)
-                ]
-                if existing is None or not window:
-                    self.store.clear_summary_user_merge(mid)
+            merges = self.store.summary_user_merges()
+            for m_idx, (mid, expected_edited_at) in enumerate(merges, 1):
+                if control is not None:
+                    control.checkpoint()
+                    control.set_progress(f"正在融合手动记忆 {m_idx}/{len(merges)}")
+                mem_lock = self._memory_lock(mid)
+                if not mem_lock.acquire(blocking=False):
                     continue
-                merged = organize(window, now, cursor, user_merge=(existing, expected_edited_at))
+                try:
+                    found = self.store.get_items([f"m:{mid}"])
+                    existing = found[0] if found else None
+                    window = [
+                        Segment(int(item.id[2:]), item.source, item.at, item.ended_at or item.at,
+                                item.language, item.text, item.speaker, item.speaker_label, bool(item.speaker_confirmed))
+                        for item in self.store.summary_transcript(f"m:{mid}", limit=SUMMARY_SEGMENT_LIMIT)
+                    ]
+                    if existing is None or not window:
+                        self.store.clear_summary_user_merge(mid)
+                        continue
+                    merged = organize(window, now, cursor, user_merge=(existing, expected_edited_at))
+                finally:
+                    mem_lock.release()
                 if merged is None or merged < 0:
                     refresh_failed = refresh_failed or merged is None
                     break
                 written += merged
-            for window in self._windows(self.store.unorganized_corrections(), now, timedelta(0)):
+            corr_windows = self._windows(self.store.unorganized_corrections(), now, timedelta(0))
+            for c_idx, window in enumerate(corr_windows, 1):
+                if control is not None:
+                    control.checkpoint()
+                    control.set_progress(f"正在重整校对片段 {c_idx}/{len(corr_windows)}")
                 result = organize(window, now, cursor, retry_skipped=True)
                 if result is None or result < 0:
                     refresh_failed = refresh_failed or result is None
                     break
                 written += result
-            for window in self._windows(segments, now, self.settle if settle is None else settle):
-                saved = organize(window, now, cursor)
-                if saved is None:
-                    return None if written == 0 else written
-                if saved < 0:
+            effective_settle = self.settle if settle is None else settle
+            max_passes = max(2, len({s.source for s in segments if s.source}) + 2)
+            for _pass in range(max_passes):
+                pending_windows = self._windows(segments, now, effective_settle)
+                if not pending_windows:
                     break
-                job = self.store.get_job(SUMMARY_JOB)
-                cursor = int(job.cursor) if job and job.cursor else 0
-                written += saved
+                partial_leftover = False
+                for w_idx, window in enumerate(pending_windows, 1):
+                    if control is not None:
+                        control.checkpoint()
+                        control.set_progress(f"正在整理转写 {w_idx}/{len(pending_windows)} 组")
+                    prev_count = len(window)
+                    state: dict[str, bool] = {"partial": False}
+                    saved = organize(window, now, cursor, _partial_state=state)
+                    if saved is None:
+                        return None if written == 0 else written
+                    if saved < 0:
+                        partial_leftover = False
+                        break
+                    job = self.store.get_job(SUMMARY_JOB)
+                    cursor = int(job.cursor) if job and job.cursor else 0
+                    written += saved
+                    if state["partial"] and prev_count > 0:
+                        partial_leftover = True
+                        break
+                if not partial_leftover:
+                    break
+                segments = self.store.segments_after(cursor, limit=SUMMARY_SEGMENT_LIMIT, for_summary=True)
             return None if refresh_failed and written == 0 else written
+        except TaskCancelled:
+            cancelled = True
+            raise
         finally:
-            if attempted:
+            if attempted and not cancelled:
                 previous = self.store.get_status().get("organize_health", {}).get("value", {})
                 self.store.set_status("organize_health", {
                     "last_attempt_at": to_iso(now),
@@ -667,28 +778,60 @@ class Summarizer:
         segs: list[Segment], line_offset: int, raw_items: list[Any],
     ) -> list[tuple[list[Segment], dict[str, Any], list[int]]]:
         """Split a window into items: by contiguous line ranges, or by sources when every item names them."""
+        return [
+            (s_segs, item, s_lines)
+            for s_segs, item, s_lines, _declared in Summarizer._slice_items_with_sources(segs, line_offset, raw_items)
+        ]
+
+    @staticmethod
+    def _slice_items_with_sources(
+        segs: list[Segment], line_offset: int, raw_items: list[Any],
+    ) -> list[tuple[list[Segment], dict[str, Any], list[int], set[str] | None]]:
+        """Split a window into items, preserving each item's declared allowed sources."""
         items = [x for x in raw_items if isinstance(x, dict)]
         if not items or not segs:
             return []
         n = len(segs)
         all_lines = list(range(line_offset + 1, line_offset + n + 1))
-        if len(items) == 1:
-            return [(segs, items[0], all_lines)]
 
         def _line_int(val: Any) -> int | None:
             return val if type(val) is int else None
 
+        def _line_set(item: dict[str, Any]) -> set[int]:
+            raw_lines = item.get("lines")
+            if not isinstance(raw_lines, list):
+                return set()
+            return {v for v in raw_lines if type(v) is int}
+
         known = {s.source for s in segs if s.source}
-        item_sources = [
-            {str(v) for v in item.get("sources") if str(v) in known} if isinstance(item.get("sources"), list) else set()
-            for item in items
-        ]
+        item_sources = [_resolve_item_sources(item.get("sources"), known) for item in items]
+        item_lines = [_line_set(item) for item in items]
+
+        if len(items) == 1:
+            declared = item_sources[0] or None
+            explicit_lines = item_lines[0]
+            if declared or explicit_lines:
+                idxs = [
+                    idx for idx, seg in enumerate(segs)
+                    if (not declared or seg.source in declared)
+                    and (not explicit_lines or (line_offset + idx + 1) in explicit_lines)
+                ]
+                if idxs:
+                    return [([segs[i] for i in idxs], items[0], [line_offset + i + 1 for i in idxs], declared)]
+            return [(segs, items[0], all_lines, declared)]
+
         if all(item_sources):
-            # 同一时段多来源交错：按来源归属，行号范围只用于同来源内再细分，不要求连续。
+            # 同一时段多来源交错：严格按来源归属，不把未声明来源混入其他设备卡片。
             assigned: list[list[int]] = [[] for _ in items]
             for idx, seg in enumerate(segs):
                 line = line_offset + idx + 1
-                candidates = [k for k, srcs in enumerate(item_sources) if seg.source in srcs] or list(range(len(items)))
+                candidates = [k for k, srcs in enumerate(item_sources) if seg.source in srcs]
+                if not candidates:
+                    continue
+                exact_line_hits = [k for k in candidates if line in item_lines[k]]
+                if exact_line_hits:
+                    assigned[exact_line_hits[0]].append(idx)
+                    continue
 
                 def _distance(k: int, line: int = line) -> int:
                     start = _line_int(items[k].get("start_line")) or 1
@@ -697,8 +840,38 @@ class Summarizer:
 
                 assigned[min(candidates, key=lambda k: (_distance(k), k))].append(idx)
             return [
-                ([segs[i] for i in idxs], item, [line_offset + i + 1 for i in idxs])
-                for idxs, item in zip(assigned, items) if idxs
+                ([segs[i] for i in idxs], item, [line_offset + i + 1 for i in idxs], srcs or None)
+                for idxs, item, srcs in zip(assigned, items, item_sources) if idxs
+            ]
+
+        if any(item_sources):
+            # 部分项声明了 sources：已声明项严格限定为对应来源，未声明项按行号承接剩余片段。
+            assigned_mixed: list[list[int]] = [[] for _ in items]
+            undeclared_idxs = [k for k, srcs in enumerate(item_sources) if not srcs]
+            for idx, seg in enumerate(segs):
+                line = line_offset + idx + 1
+                declared_cands = [k for k, srcs in enumerate(item_sources) if srcs and seg.source in srcs]
+                if declared_cands:
+                    exact_hits = [k for k in declared_cands if line in item_lines[k]]
+                    if exact_hits:
+                        assigned_mixed[exact_hits[0]].append(idx)
+                    else:
+                        def _dist(k: int, line: int = line) -> int:
+                            start = _line_int(items[k].get("start_line")) or 1
+                            end = _line_int(items[k].get("end_line")) or 10**9
+                            return 0 if start <= line <= end else min(abs(line - start), abs(line - end))
+
+                        assigned_mixed[min(declared_cands, key=lambda k: (_dist(k), k))].append(idx)
+                elif undeclared_idxs:
+                    def _udist(k: int, line: int = line) -> int:
+                        start = _line_int(items[k].get("start_line")) or 1
+                        end = _line_int(items[k].get("end_line")) or 10**9
+                        return 0 if start <= line <= end else min(abs(line - start), abs(line - end))
+
+                    assigned_mixed[min(undeclared_idxs, key=lambda k: (_udist(k), k))].append(idx)
+            return [
+                ([segs[i] for i in idxs], item, [line_offset + i + 1 for i in idxs], srcs or None)
+                for idxs, item, srcs in zip(assigned_mixed, items, item_sources) if idxs
             ]
 
         indexed = list(enumerate(items))
@@ -730,19 +903,27 @@ class Summarizer:
         if cursor < n:
             last_s, _, last_item = slices[-1]
             slices[-1] = (last_s, n, last_item)
-        return [(segs[s_idx:e_idx], item, all_lines[s_idx:e_idx]) for s_idx, e_idx, item in slices]
+        return [(segs[s_idx:e_idx], item, all_lines[s_idx:e_idx], None) for s_idx, e_idx, item in slices]
 
     def _organize_window(
         self, window: list[Segment], now: datetime, cursor: int, refresh: tuple[int, int] | None = None,
         *, retry_skipped: bool = False, user_merge: tuple[MemoryItem, str] | None = None,
+        control: TaskControl | None = None, _partial_state: dict[str, bool] | None = None,
     ) -> int | None:
         conversation = _is_conversation(window)
+        distinct_sources = _distinct_sources(window)
+        multi_sources = distinct_sources if len(distinct_sources) >= 2 else None
         prev_ctx = self._previous_context(window) if (
             window and refresh is None and user_merge is None and not retry_skipped
         ) else None
-        allow_split = bool(window and refresh is None and user_merge is None and not retry_skipped and len(window) >= 4)
+        allow_split = bool(window and user_merge is None and not retry_skipped and (len(window) >= 4 or len(distinct_sources) >= 2))
         if window:
-            system_prompt = self._summary_prompt(conversation, has_previous=prev_ctx is not None, allow_split=allow_split)
+            system_prompt = self._summary_prompt(
+                conversation,
+                has_previous=prev_ctx is not None,
+                allow_split=allow_split,
+                multi_sources=multi_sources,
+            )
             approved, feedback = transcript_feedback(self.store, window)
             user_content = self._format_segments(window, prev_ctx=prev_ctx)
             if feedback:
@@ -767,7 +948,11 @@ class Summarizer:
                     + user_content
                 )
             user_content = fact_feedback(self.store) + user_content
+            if control is not None:
+                control.checkpoint()
             reply = self._ask(system_prompt, user_content)
+            if control is not None:
+                control.checkpoint()
         else:
             approved = set()
             reply = ""
@@ -776,6 +961,7 @@ class Summarizer:
         data = parse_json_object(reply) or {"summary": reply}
         source_id = self.store.ensure_source(SYSTEM_SOURCE, "system")
         proposals = transcript_proposals(window, data.get("transcript_corrections"), approved)
+        known_set = set(distinct_sources)
 
         if user_merge is not None:
             existing, expected_edited_at = user_merge
@@ -804,6 +990,46 @@ class Summarizer:
             prev_mid = int(prev_item.id[2:])
             cont = str(data.get("continuation") or "").strip().lower()
             if cont == "merge":
+                declared = _resolve_item_sources(data.get("sources"), known_set) if len(known_set) >= 2 else set()
+                if declared and declared < known_set:
+                    target_segs = [s for s in window if s.source in declared]
+                    target_lines = [idx for idx, s in enumerate(window, 1) if s.source in declared]
+                    leftover_segs = [s for s in window if s.source not in declared]
+                    has_leftover = any(_is_substantive_text(s.text) for s in leftover_segs)
+                    proc_win = target_segs if has_leftover and target_segs else None
+                    if target_segs:
+                        if data.get("skip"):
+                            saved = self.store.save_summary_plan(
+                                source_id, window, now, cursor, new_entries=[],
+                                transcript_reviews=proposals, processed_window=proc_win,
+                            )
+                            if saved and proc_win is not None and _partial_state is not None:
+                                _partial_state["partial"] = True
+                            return 0 if saved else -1
+                        kind, text, title, details, tags = self._build_memory_payload(
+                            data, target_segs, prev_item=prev_item, lines=target_lines,
+                        )
+                        if not text:
+                            saved = self.store.save_summary_plan(
+                                source_id, window, now, cursor, new_entries=[],
+                                transcript_reviews=proposals, processed_window=proc_win,
+                            )
+                            if saved and proc_win is not None and _partial_state is not None:
+                                _partial_state["partial"] = True
+                            return 0 if saved else -1
+                        saved = self.store.save_summary_plan(
+                            source_id, window, now, cursor,
+                            merge_target=(prev_mid, target_segs, kind, text, title, details, tags),
+                            transcript_reviews=proposals,
+                            processed_window=proc_win,
+                            merge_allowed_sources=declared,
+                        )
+                        if not saved:
+                            return -1
+                        if proc_win is not None and _partial_state is not None:
+                            _partial_state["partial"] = True
+                        self._post_organize_learning(target_segs, proposals, details.get("speaker_inferences") or [], now)
+                        return 1
                 if data.get("skip"):
                     saved = self.store.save_summary_plan(source_id, window, now, cursor, new_entries=[], transcript_reviews=proposals)
                     return 0 if saved else -1
@@ -824,22 +1050,47 @@ class Summarizer:
                 merged_obj = data.get("merged")
                 new_items_raw = data.get("new_items")
                 if type(split_before) is int and 2 <= split_before <= len(window) and isinstance(merged_obj, dict):
-                    head, tail = window[: split_before - 1], window[split_before - 1 :]
+                    merged_declared = (
+                        _resolve_item_sources(merged_obj.get("sources"), known_set) if len(known_set) >= 2 else set()
+                    )
+                    if merged_declared and len(known_set) >= 2:
+                        head = [s for idx, s in enumerate(window, 1) if idx < split_before and s.source in merged_declared]
+                        head_lines = [idx for idx, s in enumerate(window, 1) if idx < split_before and s.source in merged_declared]
+                        head_ids = {s.id for s in head}
+                        tail = [s for s in window if s.id not in head_ids]
+                        tail_offset = 0
+                    else:
+                        head, tail = window[: split_before - 1], window[split_before - 1 :]
+                        head_lines = list(range(1, split_before))
+                        tail_offset = split_before - 1
                     merge_target = None
-                    if not merged_obj.get("skip"):
+                    if head and not merged_obj.get("skip"):
                         m_kind, m_text, m_title, m_details, m_tags = self._build_memory_payload(
-                            merged_obj, head, prev_item=prev_item,
+                            merged_obj, head, prev_item=prev_item, lines=head_lines,
                         )
                         merge_target = (prev_mid, head, m_kind, m_text, m_title, m_details, m_tags)
-                    sliced_new = self._slice_items(tail, split_before - 1, new_items_raw if isinstance(new_items_raw, list) else [])
-                    if not sliced_new:
-                        sliced_new = [(tail, data if "summary" in data else {}, list(range(split_before, len(window) + 1)))]
+                    sliced_new = self._slice_items_with_sources(
+                        tail, tail_offset, new_items_raw if isinstance(new_items_raw, list) else [],
+                    )
+                    if not sliced_new and tail:
+                        sliced_new = [(
+                            tail,
+                            data if "summary" in data else {},
+                            list(range(split_before, len(window) + 1)) if not merged_declared else [
+                                idx for idx, s in enumerate(window, 1) if s.id not in {h.id for h in head}
+                            ],
+                            None,
+                        )]
                     new_entries = [
                         (s_segs, *self._build_memory_payload(item_obj, s_segs, lines=s_lines))
-                        for s_segs, item_obj, s_lines in sliced_new
+                        for s_segs, item_obj, s_lines, _decl in sliced_new
                     ]
+                    new_allowed = [decl for _s, _i, _l, decl in sliced_new]
                     saved = self.store.save_summary_plan(
-                        source_id, window, now, cursor, merge_target=merge_target, new_entries=new_entries, transcript_reviews=proposals,
+                        source_id, window, now, cursor, merge_target=merge_target, new_entries=new_entries,
+                        transcript_reviews=proposals,
+                        merge_allowed_sources=merged_declared or None,
+                        entry_allowed_sources=new_allowed,
                     )
                     if not saved:
                         return -1
@@ -871,30 +1122,64 @@ class Summarizer:
                     return 1
 
         raw_items = data.get("items")
-        if refresh is None and not retry_skipped and isinstance(raw_items, list) and raw_items:
-            sliced = self._slice_items(window, 0, raw_items)
+        if not retry_skipped and isinstance(raw_items, list) and raw_items:
+            sliced = self._slice_items_with_sources(window, 0, raw_items)
             if sliced:
+                if refresh is not None:
+                    ref_entries = [
+                        (s_segs, *self._build_memory_payload(item_obj, s_segs, lines=s_lines))
+                        for s_segs, item_obj, s_lines, _decl in sliced
+                        if not item_obj.get("skip") and s_segs
+                    ]
+                    ref_allowed = [
+                        decl for s_segs, item_obj, _l, decl in sliced
+                        if not item_obj.get("skip") and s_segs
+                    ]
+                    ref_pairs = [(e, a) for e, a in zip(ref_entries, ref_allowed) if e[2]]
+                    if not ref_pairs:
+                        body = "这段转写没有提取到可整理的内容。"
+                        ref_pairs = [((window, "summary", render_text(body, {}), None, {}, {}), None)]
+                    saved = self.store.save_refresh_entries(
+                        source_id, refresh, window, now,
+                        [e for e, _ in ref_pairs],
+                        transcript_reviews=proposals,
+                        entry_allowed_sources=[a for _, a in ref_pairs],
+                    )
+                    if not saved:
+                        return -1
+                    all_infs = []
+                    for entry, _ in ref_pairs:
+                        det = entry[4] if len(entry) > 4 and isinstance(entry[4], dict) else {}
+                        all_infs.extend(det.get("speaker_inferences") or [])
+                    self._post_organize_learning(window, proposals, all_infs, now)
+                    return len(ref_pairs)
+
                 merge_target = None
+                merge_allowed: set[str] | None = None
                 if prev_ctx is not None:
                     prev_item, _ = prev_ctx
-                    for pos, (s_segs, item_obj, s_lines) in enumerate(sliced):
+                    for pos, (s_segs, item_obj, s_lines, decl) in enumerate(sliced):
                         if item_obj.get("merge_previous") is True and not item_obj.get("skip"):
                             m_payload = self._build_memory_payload(item_obj, s_segs, prev_item=prev_item, lines=s_lines)
                             if m_payload[1]:
                                 merge_target = (int(prev_item.id[2:]), s_segs, *m_payload)
+                                merge_allowed = decl
                                 del sliced[pos]
                             break
                 new_entries = [
                     (s_segs, *self._build_memory_payload(item_obj, s_segs, lines=s_lines))
-                    for s_segs, item_obj, s_lines in sliced
+                    for s_segs, item_obj, s_lines, _decl in sliced
                 ]
+                new_allowed = [decl for _s, _i, _l, decl in sliced]
                 saved = self.store.save_summary_plan(
                     source_id, window, now, cursor, merge_target=merge_target, new_entries=new_entries,
                     transcript_reviews=proposals,
+                    merge_allowed_sources=merge_allowed,
+                    entry_allowed_sources=new_allowed,
                 )
                 if not saved:
                     return -1
-                all_infs: list[dict[str, Any]] = []
+                all_infs = []
                 if merge_target and isinstance(merge_target[5], dict):
                     all_infs.extend(merge_target[5].get("speaker_inferences") or [])
                 for entry in new_entries:
@@ -903,6 +1188,31 @@ class Summarizer:
                 self._post_organize_learning(window, proposals, all_infs, now)
                 return (1 if merge_target else 0) + sum(1 for entry in new_entries if entry[2])
 
+        declared_single = (
+            _resolve_item_sources(data.get("sources"), known_set)
+            if refresh is None and not retry_skipped and len(known_set) >= 2
+            else set()
+        )
+        if declared_single and declared_single < known_set:
+            target_segs = [s for s in window if s.source in declared_single]
+            target_lines = [idx for idx, s in enumerate(window, 1) if s.source in declared_single]
+            leftover_segs = [s for s in window if s.source not in declared_single]
+            has_leftover = any(_is_substantive_text(s.text) for s in leftover_segs)
+            if target_segs:
+                proc_win = target_segs if has_leftover else None
+                kind, text, title, details, tags = self._build_memory_payload(data, target_segs, lines=target_lines)
+                saved = self.store.save_summary(
+                    source_id, target_segs, now, cursor, kind,
+                    text, title, details, tags, refresh, retry_skipped=retry_skipped,
+                    transcript_reviews=proposals, processed_window=proc_win, allowed_sources=declared_single,
+                )
+                if not saved:
+                    return -1
+                if proc_win is not None and _partial_state is not None:
+                    _partial_state["partial"] = True
+                self._post_organize_learning(target_segs, proposals, details.get("speaker_inferences") or [], now)
+                return 1 if text else 0
+
         kind, text, title, details, tags = self._build_memory_payload(data, window)
         if refresh and not text:
             body = "这段转写没有提取到可整理的内容。"
@@ -910,7 +1220,8 @@ class Summarizer:
             text = render_text(body, details)
         saved = self.store.save_summary(
             source_id, window, now, cursor, kind,
-            text, title, details, tags, refresh, retry_skipped=retry_skipped, transcript_reviews=proposals,
+            text, title, details, tags, refresh, retry_skipped=retry_skipped,
+            transcript_reviews=proposals, allowed_sources=declared_single or None,
         )
         if not saved:
             return -1
@@ -1110,7 +1421,14 @@ class Summarizer:
                 windows.append(current)
         return windows
 
-    def _summary_prompt(self, is_conversation: bool, *, has_previous: bool = False, allow_split: bool = False) -> str:
+    def _summary_prompt(
+        self,
+        is_conversation: bool,
+        *,
+        has_previous: bool = False,
+        allow_split: bool = False,
+        multi_sources: list[str] | None = None,
+    ) -> str:
         topics = [t["value"] for t in self.store.tag_counts("topic", limit=30)]
         prompt = SUMMARY_PROMPT.format(
             task=(CONVERSATION_TASK if is_conversation else SUMMARY_TASK) + TASK_GUIDE,
@@ -1125,6 +1443,17 @@ class Summarizer:
             prompt += CONTINUATION_PROMPT_GUIDE
         elif allow_split:
             prompt += MULTI_SCENE_PROMPT_GUIDE
+        if multi_sources and len(multi_sources) >= 2:
+            src_list = "、".join(multi_sources)
+            prompt += (
+                f"\n- 【多设备来源拆分规则】本批次包含多个录音设备来源：{src_list}。"
+                "请先判断不同设备的转写是否确属同一场对话或同一场景（同一批说话人互相回应或听到同一件事）；"
+                "如果不能合并为同一场景（例如一台在工作/会议、另一台在家庭/闲聊），"
+                "必须输出 {\"items\": [...]} 分开整理，且每一项都必须显式给出 \"sources\": [\"精确设备名\"]"
+                "（只填本场景实际用到的设备名，禁止多填其他设备）。"
+                "即使只输出单个 JSON 对象（确认为同一场景，或仅单个设备有实质内容），"
+                "也请在顶层给出 \"sources\": [\"精确设备名\"]。"
+            )
         return self._guided(prompt, "summary")
 
     def _format_previous_context(self, prev: MemoryItem, tail: list[Segment]) -> str:
@@ -1132,8 +1461,16 @@ class Summarizer:
         start_local = self._local(prev.at)
         end_local = self._local(prev.ended_at or prev.at)
         kind_label = MATERIAL_LABELS.get(prev.kind, "摘要")
+        prev_sources = [
+            str(s.get("name") or "").strip()
+            for s in (prev.sources or [])
+            if isinstance(s, dict) and s.get("name") and s.get("kind") != "system"
+        ]
+        if not prev_sources:
+            prev_sources = _distinct_sources(tail)
+        src_label = "、".join(dict.fromkeys(prev_sources)) if prev_sources else "未知"
         header_lines = [
-            f"上一阶段整理（同一输入源，时间 {start_local:%H:%M}–{end_local:%H:%M}，类型：{kind_label}）",
+            f"上一阶段整理（来源：{src_label}，时间 {start_local:%H:%M}–{end_local:%H:%M}，类型：{kind_label}）",
         ]
         if prev.title:
             header_lines.append(f"标题：{prev.title}")
@@ -1178,6 +1515,12 @@ class Summarizer:
         )
         candidates.extend(pair for pair in phonetic if normalized(pair[0]) not in learned_forms)
         sections: list[str] = []
+        distinct_sources = _distinct_sources(window)
+        if len(distinct_sources) >= 2:
+            sections.append(
+                f"本批包含多个录音设备来源：{'、'.join(distinct_sources)}"
+                "（不同设备分属不同场景时必须拆分为独立 items 并分别标明 sources）"
+            )
         if prev_ctx is not None:
             sections.append(self._format_previous_context(*prev_ctx))
         if readings:
@@ -1651,9 +1994,11 @@ class Summarizer:
         return f"{contract}\n\n整理规则：\n{self.rules[key]}{EVIDENCE_BOUNDARY}"
 
     def _ask(self, system: str, content: str) -> str | None:
-        assert self.chat is not None
+        chat = self.chat
+        if chat is None:
+            return None
         try:
-            reply = self.chat.chat([{"role": "system", "content": system}, {"role": "user", "content": content}])
+            reply = chat.chat([{"role": "system", "content": system}, {"role": "user", "content": content}])
         except LLMError as err:
             log.warning("LLM 调用失败,下一轮重试 错误类型=%s", type(err).__name__)
             return None
@@ -1695,6 +2040,42 @@ def _speaker_label(s: Segment) -> str:
     if kind == "person":
         return label
     return {"me": "我", "other": "他人"}.get(s.speaker or "", s.source)
+
+
+def _distinct_sources(window: list[Segment]) -> list[str]:
+    return sorted({s.source for s in window if s.source})
+
+
+def _resolve_item_sources(raw: Any, known: set[str]) -> set[str]:
+    if not known:
+        return set()
+    if isinstance(raw, str):
+        values = [raw]
+    elif isinstance(raw, list):
+        values = [v for v in raw if isinstance(v, str)]
+    else:
+        return set()
+    by_lower = {k.lower(): k for k in known}
+    by_norm: dict[str, list[str]] = {}
+    for k in known:
+        nk = normalized(k)
+        if nk:
+            by_norm.setdefault(nk, []).append(k)
+    matched: set[str] = set()
+    for val in values:
+        v = val.strip()
+        if not v:
+            continue
+        if v in known:
+            matched.add(v)
+        elif v.lower() in by_lower:
+            matched.add(by_lower[v.lower()])
+        else:
+            nv = normalized(v)
+            hits = by_norm.get(nv) or []
+            if len(hits) == 1:
+                matched.add(hits[0])
+    return matched
 
 
 def _is_substantive_text(text: str) -> bool:

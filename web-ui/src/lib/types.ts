@@ -877,6 +877,30 @@ export interface VoiceStatus {
   model_state?: string;
 }
 
+export interface OrganizeQueueItem {
+  id: string;
+  kind: string;
+  label: string;
+  target?: string | null;
+  trigger: "manual" | "auto" | string;
+  status: "queued" | "running" | "paused" | "cancelling" | "completed" | "failed" | "cancelled" | string;
+  paused: boolean;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  detail?: string | null;
+  error?: string | null;
+}
+
+export interface OrganizeQueueState {
+  max_concurrency: number;
+  running: number;
+  queued: number;
+  paused: number;
+  all_paused: boolean;
+  items: OrganizeQueueItem[];
+}
+
 export interface OrganizeStatus {
   pending: number;
   materials_pending?: number;
@@ -888,6 +912,7 @@ export interface OrganizeStatus {
   error?: "model" | "processing" | null;
   busy: boolean;
   enabled: boolean;
+  queue?: OrganizeQueueState;
 }
 
 export interface SearchSettings {

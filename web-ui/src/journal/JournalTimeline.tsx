@@ -13,7 +13,7 @@ import { SkeletonList } from "../components/Skeleton";
 import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
 import { speakerName } from "../lib/format";
-import type { MemoryItem } from "../lib/types";
+import type { MemoryItem, OrganizeQueueItem } from "../lib/types";
 import { navigateTo } from "../router";
 import { AgentDialogueCard, AgentSummary } from "./AgentDialogueCard";
 import { AudioUploadModal } from "./AudioUploadModal";
@@ -124,8 +124,10 @@ export function TimelineRail<T extends { id: string; occurred_at: string }>({
   </ol>;
 }
 
-export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpenQuickNote }: {
-  view: string; params: URLSearchParams; refreshSignal: number; onInspect: InspectMemory; onOpenQuickNote?: () => void;
+export function JournalTimeline({ view, params, refreshSignal, queueItems, onRefreshQueue, onInspect, onOpenQuickNote }: {
+  view: string; params: URLSearchParams; refreshSignal: number;
+  queueItems?: OrganizeQueueItem[]; onRefreshQueue?: () => void;
+  onInspect: InspectMemory; onOpenQuickNote?: () => void;
 }) {
   const { t } = useI18n();
   const { drillTo } = useJournalNav();
@@ -346,16 +348,22 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
             {item.has_audio && <AudioPlayer segmentId={item.id} compact />}
           </Card>;
         }
-        if (item) return <MemoryCard item={item} onInspect={onInspect} showHiddenTasks={searching}
-          timelineHeading={heading} projectNames={projects.map((project) => project.name)}
-          transcriptLabel={recordingMode ? t("整理后文字记录") : undefined}
-          onSourceClick={recordingMode ? (name) => setFilters({ source: name }) : undefined}
-          onTagClick={(key, value) => setFilters({ [key]: value })}
-          onReorganized={() => setAttempt((n) => n + 1)}
-          onDeleted={() => {
-            setPage((previous) => previous ? { ...previous, items: previous.items.filter((entry) => entry.memory?.id !== item.id && entry.id !== item.id) } : previous);
-            setAttempt((n) => n + 1);
-          }} />;
+        if (item) {
+          const reorgTask = queueItems?.find(
+            (q) => q.target === item.id && (q.status === "queued" || q.status === "running" || q.status === "paused" || q.status === "cancelling"),
+          );
+          return <MemoryCard item={item} onInspect={onInspect} showHiddenTasks={searching}
+            timelineHeading={heading} projectNames={projects.map((project) => project.name)}
+            transcriptLabel={recordingMode ? t("整理后文字记录") : undefined}
+            reorganizeStatus={reorgTask?.status}
+            onSourceClick={recordingMode ? (name) => setFilters({ source: name }) : undefined}
+            onTagClick={(key, value) => setFilters({ [key]: value })}
+            onReorganized={() => { onRefreshQueue?.(); setAttempt((n) => n + 1); }}
+            onDeleted={() => {
+              setPage((previous) => previous ? { ...previous, items: previous.items.filter((entry) => entry.memory?.id !== item.id && entry.id !== item.id) } : previous);
+              setAttempt((n) => n + 1);
+            }} />;
+        }
         const isDoneTodo = entry.kind === "todo" && entry.fact_state === "done";
         const fallbackKindLabel = entry.kind === "agent"
           ? t("Agent 事务")

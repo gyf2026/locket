@@ -54,12 +54,13 @@ export function OrganizeControl({ enabled, live, onOrganized }: OrganizeControlP
   const handleOrganize = async () => {
     setRunning(true);
     try {
-      const res = await apiPost<{ summaries: number; profile?: number | null; recent_focus?: number | null }>("/api/admin/organize", {});
-      toast(
-        t("已整理 {0} 条记忆", res.summaries ?? 0) + (res.profile ? t(",画像已更新") : ""),
-      );
-      if (res.profile === null || res.recent_focus === null) {
-        toast(t("模型未能完成画像或近期关注整理。已保留之前的结果。"), true);
+      const res = await apiPost<{ ok: boolean; task?: { status: string }; queue?: { all_paused: boolean } }>("/api/admin/organize", { async: true });
+      if (res.queue?.all_paused) {
+        toast(t("队列已暂停，任务已加入队列"));
+      } else if (res.task?.status === "queued") {
+        toast(t("已加入整理队列，排队等待执行"));
+      } else {
+        toast(t("已开始整理"));
       }
       onOrganized?.();
     } catch (err) {
@@ -75,11 +76,11 @@ export function OrganizeControl({ enabled, live, onOrganized }: OrganizeControlP
       <Button
         size="sm"
         variant={countParts.length > 0 && enabled ? "primary" : "default"}
-        disabled={!enabled || isBusy}
+        disabled={!enabled || running}
         onClick={handleOrganize}
       >
         <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{isBusy ? t("整理中…") : t(org?.error ? "重试整理" : "立即整理")}</span>
+        <span>{t(org?.error ? "重试整理" : "立即整理")}</span>
       </Button>
       <span className="text-xs tabular-nums text-[var(--text-muted)]">{statusText}</span>
       {enabled && org?.error && (

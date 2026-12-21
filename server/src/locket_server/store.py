@@ -1287,13 +1287,21 @@ class Store:
         )
 
     @staticmethod
-    def _window_source_ids(c: sqlite3.Connection, segment_ids: list[int], fallback_source_id: int) -> list[int]:
+    def _window_source_ids(
+        c: sqlite3.Connection,
+        segment_ids: list[int],
+        fallback_source_id: int,
+        *,
+        allowed_sources: set[str] | None = None,
+    ) -> list[int]:
         if not segment_ids:
             return [fallback_source_id]
         marks = ",".join("?" * len(segment_ids))
         rows = c.execute(f"SELECT source_id, heard_by FROM segments WHERE id IN ({marks})", segment_ids).fetchall()
         ids = [r[0] for r in rows]
         heard_names = list(dict.fromkeys(name for _, hb in rows for name in _split_names(hb)))
+        if allowed_sources is not None:
+            heard_names = [name for name in heard_names if name in allowed_sources]
         if heard_names:
             hmarks = ",".join("?" * len(heard_names))
             ids.extend(r[0] for r in c.execute(f"SELECT id FROM sources WHERE name IN ({hmarks})", heard_names))
@@ -1649,11 +1657,15 @@ class Store:
         cursor: int,
         merge_target: tuple[int, list[Segment], str, str, str | None, dict[str, Any], dict[str, list[str]]] | None = None,
         new_entries: list[tuple[list[Segment], str, str, str | None, dict[str, Any], dict[str, list[str]]]] | tuple[()] = (),
-        *, transcript_reviews: list | None = None,
+        *,
+        transcript_reviews: list | None = None,
+        processed_window: list[Segment] | None = None,
+        merge_allowed_sources: set[str] | None = None,
+        entry_allowed_sources: list[set[str] | None] | None = None,
     ) -> bool:
         """原子提交延续合并、多段拆分与新增摘要写入，并推进 summarize 游标。"""
         with self._tx() as c:
-            ids = self._validate_summary_window(c, window, cursor, advance_cursor=True)
+            ids = self._validate_summary_window(c, processed_window or window, cursor, advance_cursor=True)
             if ids is None:
                 return False
             if merge_target is not None:
@@ -1693,10 +1705,10 @@ class Store:
                         (new_from, new_to, mid),
                     )
                 all_sids = [int(r[0]) for r in c.execute("SELECT segment_id FROM summary_segments WHERE memory_id = ?", (mid,)).fetchall()]
-                origin_ids = self._window_source_ids(c, all_sids, source_id)
+                origin_ids = self._window_source_ids(c, all_sids, source_id, allowed_sources=merge_allowed_sources)
                 self._set_memory_sources(c, mid, origin_ids, source_id)
             created_entries: list[tuple[int, list[Segment], str]] = []
-            for e_segs, e_kind, e_text, e_title, e_details, e_tags in new_entries:
+            for idx, (e_segs, e_kind, e_text, e_title, e_details, e_tags) in enumerate(new_entries):
                 if e_text and e_segs:
                     first = min(item.started_at for item in e_segs)
                     last = max(item.ended_at for item in e_segs)
@@ -1704,7 +1716,8 @@ class Store:
                     self._insert_memory_tags(c, mid, e_tags)
                     c.execute("INSERT INTO summary_state(memory_id, linked) VALUES (?, 1)", (mid,))
                     c.executemany("INSERT INTO summary_segments VALUES (?, ?)", [(mid, item.id) for item in e_segs])
-                    origin_ids = self._window_source_ids(c, [item.id for item in e_segs], source_id)
+                    allowed = entry_allowed_sources[idx] if entry_allowed_sources and idx < len(entry_allowed_sources) else None
+                    origin_ids = self._window_source_ids(c, [item.id for item in e_segs], source_id, allowed_sources=allowed)
                     self._set_memory_sources(c, mid, origin_ids, source_id)
                     created_entries.append((mid, e_segs, e_text))
             if transcript_reviews is not None:
@@ -1726,10 +1739,12 @@ class Store:
         kind: str, text: str, title: str | None, details: dict[str, Any], tags: dict[str, list[str]],
         refresh: tuple[int, int] | None = None, *, retry_skipped: bool = False,
         transcript_reviews: list | None = None,
+        processed_window: list[Segment] | None = None,
+        allowed_sources: set[str] | None = None,
     ) -> bool:
         with self._tx() as c:
             advance_cursor = refresh is None and not retry_skipped
-            ids = self._validate_summary_window(c, window, cursor, advance_cursor)
+            ids = self._validate_summary_window(c, processed_window or window, cursor, advance_cursor)
             if ids is None:
                 return False
             marks = ",".join("?" * len(ids))
@@ -1758,7 +1773,7 @@ class Store:
                     c.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (mid,))
                     c.execute("DELETE FROM memory_tags WHERE memory_id = ?", (mid,))
                     self._insert_memory_tags(c, mid, tags)
-                    origin_ids = self._window_source_ids(c, [item.id for item in window], source_id)
+                    origin_ids = self._window_source_ids(c, [item.id for item in window], source_id, allowed_sources=allowed_sources)
                     self._set_memory_sources(c, mid, origin_ids, source_id)
             else:
                 if text:
@@ -1769,7 +1784,7 @@ class Store:
                     self._insert_memory_tags(c, mid, tags)
                     c.execute("INSERT INTO summary_state(memory_id, linked) VALUES (?, 1)", (mid,))
                     c.executemany("INSERT INTO summary_segments VALUES (?, ?)", [(mid, item.id) for item in window])
-                    origin_ids = self._window_source_ids(c, [item.id for item in window], source_id)
+                    origin_ids = self._window_source_ids(c, [item.id for item in window], source_id, allowed_sources=allowed_sources)
                     self._set_memory_sources(c, mid, origin_ids, source_id)
                 if advance_cursor:
                     self._advance_summary_cursor(c, ids, now, cursor)
@@ -1829,6 +1844,101 @@ class Store:
                 queue_voice_memory(c, mid, window, now, summary_text=final_text)
             return True
 
+    def save_refresh_entries(
+        self,
+        source_id: int,
+        refresh: tuple[int, int],
+        window: list[Segment],
+        now: datetime,
+        entries: list[tuple[list[Segment], str, str, str | None, dict[str, Any], dict[str, list[str]]]],
+        *,
+        transcript_reviews: list | None = None,
+        entry_allowed_sources: list[set[str] | None] | None = None,
+    ) -> bool:
+        """重建/规则刷新时支持把多设备旧摘要拆分为多条独立记忆，并隔离语音材料。"""
+        mid, revision = refresh
+        if not entries or not all(e_segs for e_segs, *_ in entries):
+            return False
+        when = to_iso(now)
+        with self._tx() as c:
+            if self._validate_summary_window(c, window, 0, advance_cursor=False) is None:
+                return False
+            updated = c.execute(
+                "UPDATE summary_state SET linked = 1, revision = 0, refreshed_at = ?"
+                " WHERE memory_id = ? AND revision = ? AND EXISTS"
+                " (SELECT 1 FROM memories WHERE id = ? AND edited_at IS NULL)",
+                (when, mid, revision, mid),
+            )
+            if not updated.rowcount:
+                return False
+
+            first_segs, first_kind, first_text, first_title, first_details, first_tags = entries[0]
+            first_from = min(item.started_at for item in first_segs)
+            first_to = max(item.ended_at for item in first_segs)
+            c.execute(
+                "UPDATE memories SET kind = ?, text = ?, title = ?, details = ?,"
+                " covers_from = ?, covers_to = ? WHERE id = ?",
+                (
+                    first_kind,
+                    first_text,
+                    first_title,
+                    json.dumps(first_details, ensure_ascii=False) if first_details else None,
+                    first_from,
+                    first_to,
+                    mid,
+                ),
+            )
+            c.execute("DELETE FROM summary_segments WHERE memory_id = ?", (mid,))
+            c.executemany(
+                "INSERT OR IGNORE INTO summary_segments VALUES (?, ?)",
+                [(mid, item.id) for item in first_segs],
+            )
+            c.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (mid,))
+            c.execute("DELETE FROM ctx_agent_memory_summaries WHERE memory_id = ?", (mid,))
+            c.execute("DELETE FROM memory_tags WHERE memory_id = ?", (mid,))
+            self._insert_memory_tags(c, mid, first_tags)
+            first_allowed = entry_allowed_sources[0] if entry_allowed_sources else None
+            origin_ids = self._window_source_ids(c, [item.id for item in first_segs], source_id, allowed_sources=first_allowed)
+            self._set_memory_sources(c, mid, origin_ids, source_id)
+
+            result_entries: list[tuple[int, list[Segment], str]] = [(mid, first_segs, first_text)]
+            for idx, (e_segs, e_kind, e_text, e_title, e_details, e_tags) in enumerate(entries[1:], start=1):
+                e_first = min(item.started_at for item in e_segs)
+                e_last = max(item.ended_at for item in e_segs)
+                new_mid = self._insert_memory(
+                    c, source_id, e_kind, e_text, now, from_iso(e_first), from_iso(e_last), None, e_title, e_details,
+                )
+                self._insert_memory_tags(c, new_mid, e_tags)
+                c.execute(
+                    "INSERT INTO summary_state(memory_id, linked, revision, refreshed_at) VALUES (?, 1, 0, ?)",
+                    (new_mid, when),
+                )
+                c.executemany(
+                    "INSERT OR IGNORE INTO summary_segments VALUES (?, ?)",
+                    [(new_mid, item.id) for item in e_segs],
+                )
+                allowed = entry_allowed_sources[idx] if entry_allowed_sources and idx < len(entry_allowed_sources) else None
+                new_origin_ids = self._window_source_ids(c, [item.id for item in e_segs], source_id, allowed_sources=allowed)
+                self._set_memory_sources(c, new_mid, new_origin_ids, source_id)
+                result_entries.append((new_mid, e_segs, e_text))
+
+            first_seg_ids = {item.id for item in first_segs}
+            detached_seg_ids = [item.id for item in window if item.id not in first_seg_ids]
+            if detached_seg_ids and c.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ctx_voice_segments'",
+            ).fetchone():
+                for off in range(0, len(detached_seg_ids), 400):
+                    chunk = detached_seg_ids[off:off + 400]
+                    marks = ",".join("?" * len(chunk))
+                    c.execute(f"DELETE FROM ctx_voice_segments WHERE segment_id IN ({marks})", chunk)
+
+            if transcript_reviews is not None:
+                save_transcript_proposals(c, transcript_reviews, now)
+                for target_mid, e_segs, e_text in result_entries:
+                    if e_text:
+                        queue_voice_memory(c, target_mid, e_segs, now, summary_text=e_text)
+            return True
+
     def replace_summary_entries(
         self,
         source_id: int,
@@ -1840,6 +1950,7 @@ class Store:
         editor: str = "owner",
         reason: str = "重新整理录音记忆",
         transcript_reviews: list | None = None,
+        entry_allowed_sources: list[set[str] | None] | None = None,
     ) -> list[int] | None:
         """单条录音记忆重新整理：原位更新第一项（记录编辑历史），其余拆分项新建为独立记忆并隔离语音材料。"""
         mid = int(memory_id)
@@ -1894,11 +2005,12 @@ class Store:
             c.execute("DELETE FROM ctx_agent_memory_summaries WHERE memory_id = ?", (mid,))
             c.execute("DELETE FROM memory_tags WHERE memory_id = ?", (mid,))
             self._insert_memory_tags(c, mid, first_tags)
-            origin_ids = self._window_source_ids(c, [item.id for item in first_segs], source_id)
+            first_allowed = entry_allowed_sources[0] if entry_allowed_sources else None
+            origin_ids = self._window_source_ids(c, [item.id for item in first_segs], source_id, allowed_sources=first_allowed)
             self._set_memory_sources(c, mid, origin_ids, source_id)
 
             result_entries: list[tuple[int, list[Segment], str]] = [(mid, first_segs, first_text)]
-            for e_segs, e_kind, e_text, e_title, e_details, e_tags in entries[1:]:
+            for idx, (e_segs, e_kind, e_text, e_title, e_details, e_tags) in enumerate(entries[1:], start=1):
                 e_first = min(item.started_at for item in e_segs)
                 e_last = max(item.ended_at for item in e_segs)
                 new_mid = self._insert_memory(
@@ -1913,7 +2025,8 @@ class Store:
                     "INSERT OR IGNORE INTO summary_segments VALUES (?, ?)",
                     [(new_mid, item.id) for item in e_segs],
                 )
-                new_origin_ids = self._window_source_ids(c, [item.id for item in e_segs], source_id)
+                allowed = entry_allowed_sources[idx] if entry_allowed_sources and idx < len(entry_allowed_sources) else None
+                new_origin_ids = self._window_source_ids(c, [item.id for item in e_segs], source_id, allowed_sources=allowed)
                 self._set_memory_sources(c, new_mid, new_origin_ids, source_id)
                 result_entries.append((new_mid, e_segs, e_text))
 

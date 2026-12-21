@@ -3069,11 +3069,24 @@ class AdminService:
             raise InvalidInput(str(err)) from None
         return {"queued": queued}
 
+    def _queue(self):
+        from .llm_queue import LLMTaskQueue
+
+        q = getattr(self.rt, "llm_queue", None)
+        if q is None:
+            q = LLMTaskQueue()
+            try:
+                self.rt.llm_queue = q
+            except Exception:  # noqa: BLE001
+                pass
+        return q
+
     def organize_status(self, p: Principal) -> dict[str, Any]:
         self._admin(p)
         summarizer = getattr(self.rt, "summarizer", None)
         context_organizer = getattr(self.rt, "context_organizer", None)
         health = self.store.get_status().get("organize_health", {}).get("value", {})
+        qsnap = self._queue().snapshot()
         return {
             "pending": summarizer.pending() if summarizer else 0,
             "materials_pending": self.store.pending_context_material_count(),
@@ -3085,19 +3098,18 @@ class AdminService:
             "last_success_at": health.get("last_success_at"),
             "error": health.get("error"),
             "refresh_pending": self.store.summary_refresh_count(),
-            "busy": bool(summarizer and summarizer.lock.locked())
+            "busy": bool(qsnap["running"] > 0)
+            or bool(summarizer and summarizer.lock.locked())
             or bool(context_organizer and context_organizer.lock.locked()),
             "enabled": bool((summarizer and summarizer.chat) or (context_organizer and context_organizer.chat))
             if (summarizer or context_organizer)
             else (self.rt.cfg.llm.enabled or "summary" in self.rt.cfg.routes or "organize" in self.rt.cfg.routes),
+            "queue": qsnap,
         }
 
-    def reorganize_all(self, p: Principal, *, mode: str = "preserve_user") -> dict[str, Any]:
+    def _run_rebuild(self, actor: str, mode: str) -> dict[str, Any]:
         from .timeutil import file_stamp, utcnow
 
-        self._admin(p)
-        if mode not in ("preserve_user", "full"):
-            raise InvalidInput("重建模式只能是 preserve_user 或 full")
         summary = getattr(self.rt, "summarizer", None)
         context = getattr(self.rt, "context_organizer", None)
         proactive = getattr(self.rt, "proactive_insights", None)
@@ -3131,11 +3143,41 @@ class AdminService:
             summary.wake_history()
         if context.ctx.wake_organizer:
             context.ctx.wake_organizer()
-        self.store.add_admin_log(p.name, f"rebuild_{tag}", f"backup={backup_dest.name}")
+        self.store.add_admin_log(actor, f"rebuild_{tag}", f"backup={backup_dest.name}")
         return {"ok": True, "queued": True, "mode": mode, "backup": backup_dest.name, **mem_stats, **ctx_stats}
 
-    def organize_now(self, p: Principal, *, scope: str = "all") -> dict[str, Any]:
+    def reorganize_all(self, p: Principal, *, mode: str = "preserve_user", async_mode: bool = False) -> dict[str, Any]:
+        self._admin(p)
+        if mode not in ("preserve_user", "full"):
+            raise InvalidInput("重建模式只能是 preserve_user 或 full")
+        summary = getattr(self.rt, "summarizer", None)
+        context = getattr(self.rt, "context_organizer", None)
+        if not summary or not summary.chat or not context or not context.chat:
+            raise InvalidInput("请先配置记忆和材料整理模型")
+        if not async_mode:
+            return self._run_rebuild(p.name, mode)
+        q = self._queue()
+        kind = "rebuild_preserve" if mode == "preserve_user" else "rebuild_full"
+        label = "重建记忆库" if mode == "preserve_user" else "完全重建"
+        def _run(ctrl) -> dict[str, Any]:
+            res = self._run_rebuild(p.name, mode)
+            ctrl.set_progress(f"已备份 {res['backup']}，正在后台重新整理")
+            return res
+
+        task = q.submit(
+            kind,
+            label,
+            _run,
+            exclusive=True,
+            trigger="manual",
+        )
+        if task is None:
+            raise InvalidInput("整理队列已停止，请稍后重试")
+        return {"ok": True, "queued": True, "mode": mode, "task": task.to_dict(), "queue": q.snapshot()}
+
+    def organize_now(self, p: Principal, *, scope: str = "all", async_mode: bool = False) -> dict[str, Any]:
         """不等定时任务，立即整理指定范围（all、materials 或 transcripts）。"""
+        from .llm_queue import TaskCancelled
         from .timeutil import utcnow
 
         self._admin(p)
@@ -3144,61 +3186,80 @@ class AdminService:
         summarizer = getattr(self.rt, "summarizer", None)
         wo = getattr(self.rt, "work_organizer", None)
         co = getattr(self.rt, "context_organizer", None)
-        now = utcnow()
-        result: dict[str, Any] = {"summaries": 0, "profile": 0, "recent_focus": 0}
         if scope in ("all", "transcripts"):
             if summarizer is None:
                 raise InvalidInput("立即整理只能在 serve 运行时进行，请使用在线服务的 HTTP MCP 接入")
             if summarizer.chat is None:
                 raise InvalidInput("还没有配置记忆整理模型,请先在「记忆整理」页配置")
-            ingest = getattr(self.rt, "ingest", None)
-            if ingest is not None and ingest.pipeline.enabled:
-                ingest.pipeline.flush_upload_queue(force=True)
-                ingest.pipeline.drain(15.0)
-            result = summarizer.organize_now(now)
-            if result["summaries"] is None:
-                raise InvalidInput("调用记忆整理模型失败,请在「记忆整理」页发送测试消息检查")
-            if scope == "transcripts" and co is not None:
-                from .context.organizer import sync_voice_memories
+        if scope == "materials" and not (
+            (co is not None and co.chat is not None) or (wo is not None and wo.chat is not None)
+        ):
+            raise InvalidInput("还没有配置材料整理模型,请先在「记忆整理」页配置")
 
-                sync_voice_memories(self.rt.service.context)
-                wake = getattr(self.rt.service.context, "wake_organizer", None)
-                if wake:
-                    wake()
-        if scope in ("all", "materials"):
-            if scope == "materials" and not (
-                (co is not None and co.chat is not None) or (wo is not None and wo.chat is not None)
-            ):
-                raise InvalidInput("还没有配置材料整理模型,请先在「记忆整理」页配置")
-            if wo is not None and wo.chat is not None:
-                work_res = wo.tick(now)
-                result["work_projects"] = work_res.get("organized")
-                result["merge_suggestions"] = work_res.get("suggestions")
-            if co is not None and co.chat is not None:
-                from .context.organizer import sync_voice_memories
+        def _execute(ctrl) -> dict[str, Any]:
+            now = utcnow()
+            result: dict[str, Any] = {"summaries": 0, "profile": 0, "recent_focus": 0}
+            if scope in ("all", "transcripts") and summarizer is not None:
+                ctrl.checkpoint()
+                ingest = getattr(self.rt, "ingest", None)
+                if ingest is not None and ingest.pipeline.enabled:
+                    ingest.pipeline.flush_upload_queue(force=True)
+                    ingest.pipeline.drain(15.0)
+                result = summarizer.organize_now(now, control=ctrl)
+                if result["summaries"] is None:
+                    raise InvalidInput("调用记忆整理模型失败,请在「记忆整理」页发送测试消息检查")
+                if scope == "transcripts" and co is not None:
+                    from .context.organizer import sync_voice_memories
 
-                if scope == "materials" and getattr(co, "probe_at", None):
-                    co.unpause()
-                sync_voice_memories(self.rt.service.context)
-                ctx_res = co.tick(now)
-                if scope == "materials" and ctx_res.get("busy"):
-                    raise InvalidInput("正在整理，请稍后重试")
-                result["context_materials"] = ctx_res.get("organized")
-                result["context_failed"] = ctx_res.get("failed")
-        self.store.add_admin_log(
-            p.name, "organize_now",
-            f"scope={scope} summaries={result.get('summaries')} profile={result.get('profile')}",
-        )
-        return {
-            "ok": True,
-            **result,
-            "scope": scope,
-            "pending": summarizer.pending() if summarizer else 0,
-            "materials_pending": self.store.pending_context_material_count(),
-        }
+                    sync_voice_memories(self.rt.service.context)
+                    wake = getattr(self.rt.service.context, "wake_organizer", None)
+                    if wake:
+                        wake()
+            if scope in ("all", "materials"):
+                ctrl.checkpoint()
+                if wo is not None and wo.chat is not None:
+                    work_res = wo.tick(now, control=ctrl)
+                    result["work_projects"] = work_res.get("organized")
+                    result["merge_suggestions"] = work_res.get("suggestions")
+                if co is not None and co.chat is not None:
+                    from .context.organizer import sync_voice_memories
 
-    def reorganize_memory(self, p: Principal, memory_id: str) -> dict[str, Any]:
+                    if scope == "materials" and getattr(co, "probe_at", None):
+                        co.unpause()
+                    sync_voice_memories(self.rt.service.context)
+                    ctx_res = co.tick(now, control=ctrl)
+                    if scope == "materials" and ctx_res.get("busy"):
+                        raise InvalidInput("正在整理，请稍后重试")
+                    result["context_materials"] = ctx_res.get("organized")
+                    result["context_failed"] = ctx_res.get("failed")
+            self.store.add_admin_log(
+                p.name, "organize_now",
+                f"scope={scope} summaries={result.get('summaries')} profile={result.get('profile')}",
+            )
+            return {
+                "ok": True,
+                **result,
+                "scope": scope,
+                "pending": summarizer.pending() if summarizer else 0,
+                "materials_pending": self.store.pending_context_material_count(),
+            }
+
+        conflicts = {"materials", "transcripts"} if scope == "all" else {scope}
+        label = {"materials": "整理新材料", "transcripts": "整理录音转写", "all": "立即整理全部"}[scope]
+        q = self._queue()
+        task = q.submit(scope, label, _execute, conflicts=conflicts, trigger="manual")
+        if task is None:
+            raise InvalidInput("整理队列已停止，请稍后重试")
+        if async_mode:
+            return {"ok": True, "queued": True, "scope": scope, "task": task.to_dict(), "queue": q.snapshot()}
+        try:
+            return q.wait(task)
+        except TaskCancelled:
+            raise InvalidInput("整理任务已取消", code="cancelled") from None
+
+    def reorganize_memory(self, p: Principal, memory_id: str, *, async_mode: bool = False) -> dict[str, Any]:
         """重新整理单条录音摘要记忆对应的所有原始转写，必要时拆分为多条记忆。"""
+        from .llm_queue import TaskCancelled
         from .timeutil import utcnow
 
         self._admin(p)
@@ -3217,28 +3278,100 @@ class AdminService:
             raise InvalidInput("没有找到这条记忆")
         if existing.kind not in ("summary", "conversation"):
             raise InvalidInput("仅支持重新整理录音摘要记忆")
-        res = summarizer.reorganize_memory(mid, utcnow(), editor=p.name)
-        if res == "busy":
-            raise InvalidInput("正在整理，请稍后重试")
-        if res == "not_found":
-            raise InvalidInput("没有找到这条记忆")
-        if res == "no_segments":
-            raise InvalidInput("这条记忆没有关联的原始录音转写，无法重新整理")
-        if res == "conflict":
-            raise InvalidInput("这条记忆的转写状态刚发生变化，请刷新后重试")
-        if res is None:
-            raise InvalidInput("调用记忆整理模型失败,请在「记忆整理」页发送测试消息检查")
-        wake = getattr(self.rt.service.context, "wake_organizer", None)
-        if wake:
-            wake()
-        self.store.add_admin_log(p.name, "reorganize_memory", f"id=m:{mid} count={len(res)}")
-        return {
-            "ok": True,
-            "memory_id": f"m:{mid}",
-            "memory_ids": [f"m:{x}" for x in res],
-            "count": len(res),
-            "split": len(res) > 1,
-        }
+
+        def _execute(ctrl) -> dict[str, Any]:
+            res = summarizer.reorganize_memory(mid, utcnow(), editor=p.name, control=ctrl)
+            if res == "busy":
+                raise InvalidInput("正在整理，请稍后重试")
+            if res == "not_found":
+                raise InvalidInput("没有找到这条记忆")
+            if res == "no_segments":
+                raise InvalidInput("这条记忆没有关联的原始录音转写，无法重新整理")
+            if res == "conflict":
+                raise InvalidInput("这条记忆的转写状态刚发生变化，请刷新后重试")
+            if res is None:
+                raise InvalidInput("调用记忆整理模型失败,请在「记忆整理」页发送测试消息检查")
+            wake = getattr(self.rt.service.context, "wake_organizer", None)
+            if wake:
+                wake()
+            self.store.add_admin_log(p.name, "reorganize_memory", f"id=m:{mid} count={len(res)}")
+            return {
+                "ok": True,
+                "memory_id": f"m:{mid}",
+                "memory_ids": [f"m:{x}" for x in res],
+                "count": len(res),
+                "split": len(res) > 1,
+            }
+
+        title = (existing.title or f"m:{mid}").strip()[:32]
+        q = self._queue()
+        task = q.submit(
+            "reorganize_memory",
+            f"重新整理：{title}",
+            _execute,
+            conflicts={f"memory:m:{mid}"},
+            target=f"m:{mid}",
+            trigger="manual",
+        )
+        if task is None:
+            raise InvalidInput("整理队列已停止，请稍后重试")
+        if async_mode:
+            return {"ok": True, "queued": True, "memory_id": f"m:{mid}", "task": task.to_dict(), "queue": q.snapshot()}
+        try:
+            return q.wait(task)
+        except TaskCancelled:
+            raise InvalidInput("整理任务已取消", code="cancelled") from None
+
+    def pause_organize_queue(
+        self, p: Principal, *, task_id: str | None = None, all_tasks: bool = False,
+    ) -> dict[str, Any]:
+        self._admin(p)
+        q = self._queue()
+        if task_id and not all_tasks:
+            item = q.pause_task(task_id.strip())
+            if item is None:
+                raise InvalidInput("没有找到对应的整理任务")
+            self.store.add_admin_log(p.name, "queue_pause", f"id={task_id}")
+            return {"ok": True, "task": item, "queue": q.snapshot()}
+        snap = q.pause_all()
+        self.store.add_admin_log(p.name, "queue_pause_all")
+        return {"ok": True, "queue": snap}
+
+    def resume_organize_queue(
+        self, p: Principal, *, task_id: str | None = None, all_tasks: bool = False,
+    ) -> dict[str, Any]:
+        self._admin(p)
+        q = self._queue()
+        if task_id and not all_tasks:
+            item = q.resume_task(task_id.strip())
+            if item is None:
+                raise InvalidInput("没有找到对应的整理任务")
+            self.store.add_admin_log(p.name, "queue_resume", f"id={task_id}")
+            return {"ok": True, "task": item, "queue": q.snapshot()}
+        snap = q.resume_all()
+        summarizer = getattr(self.rt, "summarizer", None)
+        if summarizer and summarizer.wake_history:
+            summarizer.wake_history()
+        co = getattr(self.rt, "context_organizer", None)
+        if co and co.ctx.wake_organizer:
+            co.ctx.wake_organizer()
+        self.store.add_admin_log(p.name, "queue_resume_all")
+        return {"ok": True, "queue": snap}
+
+    def cancel_organize_queue(
+        self, p: Principal, *, task_id: str | None = None, all_tasks: bool = False,
+    ) -> dict[str, Any]:
+        self._admin(p)
+        q = self._queue()
+        if task_id and not all_tasks:
+            item = q.cancel_task(task_id.strip())
+            if item is None:
+                raise InvalidInput("没有找到对应的整理任务")
+            self.store.add_admin_log(p.name, "queue_cancel", f"id={task_id}")
+            return {"ok": True, "task": item, "queue": q.snapshot()}
+        snap = q.cancel_all()
+        self.store.add_admin_log(p.name, "queue_cancel_all")
+        return {"ok": True, "queue": snap}
 
     # ---- 跨客户端工作项目与合并建议 ----
 
@@ -3363,7 +3496,8 @@ class AdminService:
         self.store.add_admin_log(p.name, "resolve_merge_suggestion", f"id={suggestion_id} action={action}")
         return res
 
-    def organize_projects_now(self, p: Principal) -> dict[str, Any]:
+    def organize_projects_now(self, p: Principal, *, async_mode: bool = False) -> dict[str, Any]:
+        from .llm_queue import TaskCancelled
         from .timeutil import utcnow
 
         self._admin(p)
@@ -3371,15 +3505,28 @@ class AdminService:
         llm_enabled = bool(self.rt.cfg.llm.enabled or (wo is not None and wo.chat is not None))
         if wo is None or wo.chat is None:
             return {"organized": 0, "suggestions_created": 0, "llm_enabled": False}
-        res = wo.organize_now(utcnow())
-        self.store.add_admin_log(
-            p.name, "organize_projects", f"organized={res['organized']} suggestions={res['suggestions_created']}",
-        )
-        return {
-            "organized": res["organized"],
-            "suggestions_created": res["suggestions_created"],
-            "llm_enabled": llm_enabled,
-        }
+
+        def _execute(ctrl) -> dict[str, Any]:
+            res = wo.organize_now(utcnow(), control=ctrl)
+            self.store.add_admin_log(
+                p.name, "organize_projects", f"organized={res['organized']} suggestions={res['suggestions_created']}",
+            )
+            return {
+                "organized": res["organized"],
+                "suggestions_created": res["suggestions_created"],
+                "llm_enabled": llm_enabled,
+            }
+
+        q = self._queue()
+        task = q.submit("projects", "整理工作项目", _execute, conflicts={"projects"}, trigger="manual")
+        if task is None:
+            raise InvalidInput("整理队列已停止，请稍后重试")
+        if async_mode:
+            return {"ok": True, "queued": True, "task": task.to_dict(), "queue": q.snapshot()}
+        try:
+            return q.wait(task)
+        except TaskCancelled:
+            raise InvalidInput("整理任务已取消", code="cancelled") from None
 
     # ---- 结构化用户画像与偏好 ----
 
@@ -4469,22 +4616,37 @@ class AdminService:
             return {**res, "items": list(res.get("items", [])), "available": True}
         return {"items": list(res), "available": True}
 
-    def refresh_insights(self, p: Principal) -> dict[str, Any]:
+    def refresh_insights(self, p: Principal, *, async_mode: bool = False) -> dict[str, Any]:
+        from .llm_queue import TaskCancelled
+
         self._admin(p)
         if not self._insights_enabled():
             raise InvalidInput("主动洞察功能已停用", "feature_disabled")
         analyzer = getattr(self.rt, "proactive_insights", None)
         if analyzer is None:
             raise InvalidInput("主动洞察分析器尚未就绪", code="module_unavailable")
-        result = analyzer.run_once(force=True)
-        if result.get("skipped") == "no_model":
-            raise InvalidInput("请先在模型设置中配置默认模型或值得留意专用模型")
-        self.store.add_admin_log(
-            p.name, "refresh_insights",
-            f"ran={result.get('ran')} generated={result.get('generated', 0)} skipped={result.get('skipped', '')}",
-        )
-        listing = self.list_insights(p, limit=20, overview_tz=self.rt.cfg.tzinfo())
-        return {"ok": True, **result, **listing}
+
+        def _execute(_ctrl) -> dict[str, Any]:
+            result = analyzer.run_once(force=True)
+            if result.get("skipped") == "no_model":
+                raise InvalidInput("请先在模型设置中配置默认模型或值得留意专用模型")
+            self.store.add_admin_log(
+                p.name, "refresh_insights",
+                f"ran={result.get('ran')} generated={result.get('generated', 0)} skipped={result.get('skipped', '')}",
+            )
+            listing = self.list_insights(p, limit=20, overview_tz=self.rt.cfg.tzinfo())
+            return {"ok": True, **result, **listing}
+
+        q = self._queue()
+        task = q.submit("insights", "更新值得留意", _execute, conflicts={"insights"}, trigger="manual")
+        if task is None:
+            raise InvalidInput("整理队列已停止，请稍后重试")
+        if async_mode:
+            return {"ok": True, "queued": True, "task": task.to_dict(), "queue": q.snapshot()}
+        try:
+            return q.wait(task)
+        except TaskCancelled:
+            raise InvalidInput("整理任务已取消", code="cancelled") from None
 
     def respond_insight(
         self,

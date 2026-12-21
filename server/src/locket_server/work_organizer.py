@@ -15,6 +15,7 @@ from datetime import datetime, tzinfo
 from typing import Any
 
 from .llm import ChatClient, LLMError
+from .llm_queue import TaskControl
 from .store import Store
 from .summarize import parse_json_object
 from .timeutil import from_iso
@@ -57,25 +58,33 @@ class WorkOrganizer:
         self.tz = tz
         self.lock = threading.Lock()
 
-    def tick(self, now: datetime) -> dict[str, int | None | bool]:
+    def tick(self, now: datetime, *, control: TaskControl | None = None) -> dict[str, int | None | bool]:
         """后台定时任务入口:非阻塞拿锁,避免与手动整理重叠。"""
         if not self.lock.acquire(blocking=False):
             return {"organized": None, "suggestions": None, "busy": True}
         try:
-            organized = self.organize_projects(now)
+            if control is not None:
+                control.checkpoint()
+            organized = self.organize_projects(now, control=control)
+            if control is not None:
+                control.checkpoint()
             suggestions = self.suggest_project_merges(now)
             return {"organized": organized, "suggestions": suggestions}
         finally:
             self.lock.release()
 
-    def organize_now(self, now: datetime) -> dict[str, int | None]:
+    def organize_now(self, now: datetime, *, control: TaskControl | None = None) -> dict[str, int | None]:
         """手动立即整理:整理待整理项目并强制重新检查合并建议。"""
         with self.lock:
-            organized = self.organize_projects(now)
+            if control is not None:
+                control.checkpoint()
+            organized = self.organize_projects(now, control=control)
+            if control is not None:
+                control.checkpoint()
             suggestions = self.suggest_project_merges(now, force=True)
             return {"organized": organized, "suggestions_created": suggestions}
 
-    def organize_projects(self, now: datetime) -> int | None:
+    def organize_projects(self, now: datetime, *, control: TaskControl | None = None) -> int | None:
         """为 needs_organize=1 的项目生成按事件时间线理解的现状摘要并标记冲突决定。"""
         if self.chat is None:
             return None
@@ -83,7 +92,10 @@ class WorkOrganizer:
         if not projects:
             return 0
         organized = 0
-        for proj in projects:
+        for p_idx, proj in enumerate(projects, 1):
+            if control is not None:
+                control.checkpoint()
+                control.set_progress(f"正在整理项目 {p_idx}/{len(projects)}")
             updates = self.store.list_project_updates(proj["id"], limit=30, newest_first=False)
             if not updates:
                 self.store.save_project_organization(
@@ -94,8 +106,11 @@ class WorkOrganizer:
                 )
                 organized += 1
                 continue
+            chat = self.chat
+            if chat is None:
+                return None if organized == 0 else organized
             try:
-                reply = self.chat.chat([
+                reply = chat.chat([
                     {"role": "system", "content": PROJECT_ORGANIZE_PROMPT + self.project_guidance},
                     {"role": "user", "content": self._format_project_input(proj, updates)},
                 ])
@@ -147,8 +162,11 @@ class WorkOrganizer:
             }
             for p in projects
         ]
+        chat = self.chat
+        if chat is None:
+            return 0
         try:
-            reply = self.chat.chat([
+            reply = chat.chat([
                 {"role": "system", "content": MERGE_SUGGEST_PROMPT + self.project_guidance},
                 {"role": "user", "content": json.dumps({"projects": cards}, ensure_ascii=False)},
             ])

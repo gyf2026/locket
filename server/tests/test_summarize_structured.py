@@ -241,7 +241,7 @@ def test_same_source_continuation_merges_into_previous_memory(store: Store) -> N
 
     assert summarizer.run_summary(NOW) == 1
     second_prompt = chat.requests[1]["messages"][1]["content"]
-    assert "上一阶段整理（同一输入源" in second_prompt
+    assert "上一阶段整理（来源：desk" in second_prompt
     assert "Q3 预算讨论" in second_prompt
 
     all_mems = store.memories(kinds=["conversation", "summary"])
@@ -330,7 +330,7 @@ def test_different_source_and_edited_memory_skip_continuation(store: Store) -> N
     store.update_memory(mac_mem.id, "owner", "手动修改标题", title="用户已锁定标题")
     store.add_segment(mac, None, NOW - timedelta(minutes=10), NOW - timedelta(minutes=9), "zh", "Mac 端之后的补充")
     assert summarizer.run_summary(NOW) == 1
-    assert "上一阶段整理（同一输入源" not in chat.requests[2]["messages"][1]["content"]
+    assert "上一阶段整理（来源：" not in chat.requests[2]["messages"][1]["content"]
 
 
 def test_multi_scene_items_split_within_single_window(store: Store) -> None:
@@ -400,6 +400,109 @@ def test_overlapping_source_item_can_continue_previous_scene(store: Store) -> No
     mems = {m.id: m for m in store.memories()}
     assert len(mems) == 2 and mems[first.id].title == "晚饭与作业"
     assert len(store.summary_transcript(first.id)) == 4
+
+
+def test_multi_device_small_window_splits_and_filters_heard_by(store: Store) -> None:
+    mac = store.ensure_source("macos", "device")
+    esp = store.ensure_source("xiaozhi-1", "device")
+    # Only 2 segments (< 4), yet multi-source must enable splitting prompt and exact source badges.
+    m1 = store.add_segment(mac, None, NOW - timedelta(minutes=30), NOW - timedelta(minutes=29), "zh", "利润内容抄送潘老师", speaker="other")
+    e1 = store.add_segment(esp, None, NOW - timedelta(minutes=29), NOW - timedelta(minutes=28), "zh", "丰雅快去洗漱写日记", speaker="me")
+    # Simulate a legacy/stray heard_by tag that must NOT leak across explicitly scoped split items.
+    store.merge_heard_by([m1], ["xiaozhi-1"])
+    reply = {"items": [
+        {"sources": ["macos"], "start_line": 1, "end_line": 1, "title": "利润抄送", "summary": "工作沟通利润内容。"},
+        {"sources": ["xiaozhi-1"], "start_line": 2, "end_line": 2, "title": "晚间洗漱", "summary": "在家洗漱写日记。"},
+    ]}
+    chat = FakeChatClient([json.dumps(reply, ensure_ascii=False)])
+    assert Summarizer(store, chat, SH).run_summary(NOW) == 2
+    sys_prompt = chat.requests[0]["messages"][0]["content"]
+    user_prompt = chat.requests[0]["messages"][1]["content"]
+    assert "多设备来源拆分规则" in sys_prompt
+    assert "macos" in user_prompt and "xiaozhi-1" in user_prompt
+    by_title = {m.title: m for m in store.memories()}
+    assert {s["name"] for s in by_title["利润抄送"].sources} == {"macos"}
+    assert {s["name"] for s in by_title["晚间洗漱"].sources} == {"xiaozhi-1"}
+    assert [int(i.id[2:]) for i in store.summary_transcript(by_title["利润抄送"].id)] == [m1]
+    assert [int(i.id[2:]) for i in store.summary_transcript(by_title["晚间洗漱"].id)] == [e1]
+
+
+def test_slice_items_does_not_leak_unclaimed_source() -> None:
+    from locket_server.store import Segment
+
+    segs = [
+        Segment(1, "macos", NOW.isoformat(), NOW.isoformat(), "zh", "工作沟通", "me"),
+        Segment(2, "xiaozhi-1", NOW.isoformat(), NOW.isoformat(), "zh", "家里吃饭", "other"),
+        Segment(3, "phone", NOW.isoformat(), NOW.isoformat(), "zh", "路边通话", "me"),
+    ]
+    sliced = Summarizer._slice_items_with_sources(segs, 0, [
+        {"sources": ["macos"], "title": "工作"},
+        {"sources": ["xiaozhi-1"], "title": "家庭"},
+    ])
+    assert [(item["title"], [s.source for s in s_segs], decl) for s_segs, item, _l, decl in sliced] == [
+        ("工作", ["macos"], {"macos"}),
+        ("家庭", ["xiaozhi-1"], {"xiaozhi-1"}),
+    ]
+    single = Summarizer._slice_items_with_sources(segs, 0, [{"sources": ["macos"], "title": "仅工作"}])
+    assert len(single) == 1 and [s.source for s in single[0][0]] == ["macos"] and single[0][3] == {"macos"}
+
+
+def test_single_object_subset_sources_leaves_other_device_for_next_card(store: Store) -> None:
+    mac = store.ensure_source("macos", "device")
+    esp = store.ensure_source("xiaozhi-1", "device")
+    m1 = store.add_segment(mac, None, NOW - timedelta(minutes=30), NOW - timedelta(minutes=29), "zh", "确认财务报表和利润数据", speaker="me")
+    e1 = store.add_segment(esp, None, NOW - timedelta(minutes=29), NOW - timedelta(minutes=28), "zh", "晚上陪孩子读春游作文", speaker="other")
+    chat = FakeChatClient([
+        json.dumps({"sources": ["macos"], "title": "财务报表", "summary": "确认财务利润数据。"}, ensure_ascii=False),
+        json.dumps({"sources": ["xiaozhi-1"], "title": "亲子阅读", "summary": "陪孩子读春游作文。"}, ensure_ascii=False),
+    ])
+    assert Summarizer(store, chat, SH).run_summary(NOW) == 2
+    by_title = {m.title: m for m in store.memories()}
+    assert {s["name"] for s in by_title["财务报表"].sources} == {"macos"}
+    assert {s["name"] for s in by_title["亲子阅读"].sources} == {"xiaozhi-1"}
+    assert [int(i.id[2:]) for i in store.summary_transcript(by_title["财务报表"].id)] == [m1]
+    assert [int(i.id[2:]) for i in store.summary_transcript(by_title["亲子阅读"].id)] == [e1]
+
+
+def test_refresh_rebuild_splits_merged_multi_device_memory(store: Store) -> None:
+    mac = store.ensure_source("macos", "device")
+    esp = store.ensure_source("xiaozhi-1", "device")
+    m1 = store.add_segment(mac, None, NOW - timedelta(minutes=30), NOW - timedelta(minutes=29), "zh", "确认模型定价", speaker="me")
+    e1 = store.add_segment(esp, None, NOW - timedelta(minutes=29), NOW - timedelta(minutes=28), "zh", "丰雅练字吃药", speaker="other")
+    chat = FakeChatClient([
+        json.dumps({"title": "旧混合", "summary": "工作与家庭混在一起。"}, ensure_ascii=False),
+        json.dumps({"items": [
+            {"sources": ["macos"], "start_line": 1, "end_line": 1, "title": "模型定价", "summary": "工作沟通模型定价。"},
+            {"sources": ["xiaozhi-1"], "start_line": 2, "end_line": 2, "title": "晚间陪读", "summary": "陪丰雅练字提醒吃药。"},
+        ]}, ensure_ascii=False),
+    ])
+    summarizer = Summarizer(store, chat, SH)
+    assert summarizer.run_summary(NOW) == 1
+    old = store.memories()[0]
+    assert len(old.sources) == 2
+    with store._tx() as c:
+        summarizer.prepare_rebuild(c, mode="preserve_user")
+    assert summarizer.run_summary(NOW) == 2
+    by_title = {m.title: m for m in store.memories()}
+    assert {s["name"] for s in by_title["模型定价"].sources} == {"macos"}
+    assert {s["name"] for s in by_title["晚间陪读"].sources} == {"xiaozhi-1"}
+    assert [int(i.id[2:]) for i in store.summary_transcript(by_title["模型定价"].id)] == [m1]
+    assert [int(i.id[2:]) for i in store.summary_transcript(by_title["晚间陪读"].id)] == [e1]
+    assert store._query("PRAGMA foreign_key_check") == []
+
+
+def test_previous_context_names_actual_source(store: Store) -> None:
+    mac = store.ensure_source("macos", "device")
+    store.add_segment(mac, None, NOW - timedelta(minutes=60), NOW - timedelta(minutes=59), "zh", "讨论财务表", speaker="me")
+    chat = FakeChatClient([
+        json.dumps({"title": "财务表", "summary": "讨论财务表。"}, ensure_ascii=False),
+        json.dumps({"continuation": "none", "title": "新话题", "summary": "新话题内容。"}, ensure_ascii=False),
+    ])
+    summarizer = Summarizer(store, chat, SH)
+    assert summarizer.run_summary(NOW - timedelta(minutes=50)) == 1
+    store.add_segment(mac, None, NOW - timedelta(minutes=10), NOW - timedelta(minutes=9), "zh", "接着聊预算", speaker="me")
+    assert summarizer.run_summary(NOW) == 1
+    assert "上一阶段整理（来源：macos" in chat.requests[1]["messages"][1]["content"]
 
 
 def test_personal_tasks_require_matching_speaker_evidence(store: Store) -> None:

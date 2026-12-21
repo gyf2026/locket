@@ -1,14 +1,42 @@
 import { Squirrel } from "../components/Squirrel";
 import { useEffect } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, Pause, Play, XCircle } from "lucide-react";
+import { Badge, type BadgeTone } from "../components/Badge";
 import { Banner } from "../components/Banner";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useI18n } from "../i18n";
-import { fmtTime } from "../lib/format";
+import { fmtClock, fmtTime } from "../lib/format";
+import type { OrganizeQueueItem } from "../lib/types";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 import type { OrganizeController } from "./useOrganize";
+
+const ACTIVE_STATUSES = new Set(["queued", "running", "paused", "cancelling"]);
+
+function queueStatusMeta(item: OrganizeQueueItem, t: (k: string, ...args: (string | number)[]) => string): {
+  label: string;
+  tone: BadgeTone;
+} {
+  switch (item.status) {
+    case "running":
+      return { label: t("运行中"), tone: "ok" };
+    case "cancelling":
+      return { label: t("取消中…"), tone: "warn" };
+    case "paused":
+      return { label: t("已暂停"), tone: "warn" };
+    case "queued":
+      return { label: t("排队中"), tone: "cloud" };
+    case "completed":
+      return { label: t("已完成"), tone: "neutral" };
+    case "cancelled":
+      return { label: t("已取消"), tone: "neutral" };
+    case "failed":
+      return { label: t("失败"), tone: "bad" };
+    default:
+      return { label: item.status, tone: "neutral" };
+  }
+}
 
 export function OrganizeProgress({ live, organize }: {
   live: LiveStatusState;
@@ -23,9 +51,22 @@ export function OrganizeProgress({ live, organize }: {
   const pending = Boolean(org && (org.pending || org.materials_pending || org.refresh_pending));
   const materialsPending = Boolean(org && (org.materials_pending ?? 0) > 0);
   const transcriptsPending = Boolean(org && org.pending > 0);
+  const queue = org?.queue;
+  const maxConc = queue?.max_concurrency ?? 3;
+  const runningCount = queue?.running ?? 0;
+  const queuedCount = queue?.queued ?? 0;
+  const pausedCount = queue?.paused ?? 0;
+  const allPaused = Boolean(queue?.all_paused);
+  const queueItems = queue?.items ?? [];
+  const activeCount = queueItems.filter((item) => ACTIVE_STATUSES.has(item.status)).length;
+
   const status = !org ? t("正在获取整理进度…")
     : !org.enabled ? t("先配置记忆整理模型")
+    : allPaused ? t("整理队列已全部暂停")
     : org.materials_paused ? t("材料整理模型暂时不可用，{0} 条材料等待整理。恢复后会自动继续。", org.materials_pending ?? 0)
+    : runningCount > 0 && queuedCount > 0 ? t("正在整理（并发 {0}/{1}，排队 {2}）", runningCount, maxConc, queuedCount)
+    : runningCount > 0 ? t("正在整理（并发 {0}/{1}）", runningCount, maxConc)
+    : pausedCount > 0 ? t("有 {0} 个任务已暂停", pausedCount)
     : organize.busy ? t("正在整理…")
     : pending ? t("等待整理") : t("没有待整理的内容");
 
@@ -46,11 +87,21 @@ export function OrganizeProgress({ live, organize }: {
     })) await organize.run("full");
   }
 
+  async function handleCancelAll() {
+    if (activeCount <= 0) return;
+    if (await confirm({
+      title: t("全部取消"),
+      message: t("将取消队列中全部 {0} 个运行中、暂停中或排队中的整理任务。已保存的结果会保留。", activeCount),
+      confirmLabel: t("确认取消全部"),
+      danger: true,
+    })) await organize.cancelAll();
+  }
+
   return (
     <div className="max-w-4xl space-y-4">
       <h1 className="font-editorial m-0 border-b border-[var(--border-hairline)] pb-3 text-2xl font-semibold"><Squirrel pose="read" busy={organize.busy} />{t("整理进度")}</h1>
       <Card title={<span className="flex items-center gap-2" role="status">
-        {organize.busy && <Loader2 className="h-4 w-4 motion-safe:animate-spin" aria-hidden />}
+        {organize.busy && !allPaused && <Loader2 className="h-4 w-4 motion-safe:animate-spin" aria-hidden />}
         {status}
       </span>}>
         {org && <div className="space-y-3">
@@ -105,6 +156,97 @@ export function OrganizeProgress({ live, organize }: {
           </Banner>
         )}
       </Card>
+
+      {org && (
+        <Card
+          title={
+            <span className="flex flex-wrap items-center gap-2">
+              <span>{t("整理队列")}</span>
+              <Badge tone={runningCount > 0 ? "ok" : allPaused ? "warn" : "neutral"}>
+                {t("并发 {0}/{1}", runningCount, maxConc)}
+              </Badge>
+              {queuedCount > 0 && <Badge tone="cloud">{t("排队 {0}", queuedCount)}</Badge>}
+              {pausedCount > 0 && <Badge tone="warn">{t("暂停 {0}", pausedCount)}</Badge>}
+            </span>
+          }
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              {allPaused ? (
+                <Button size="sm" variant="primary" onClick={() => void organize.resumeAll()}>
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("全部恢复")}</span>
+                </Button>
+              ) : (
+                <Button size="sm" variant="default" onClick={() => void organize.pauseAll()}>
+                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t("全部暂停")}</span>
+                </Button>
+              )}
+              <Button size="sm" variant="danger-ghost" disabled={activeCount === 0} onClick={() => void handleCancelAll()}>
+                <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("全部取消")}</span>
+              </Button>
+            </div>
+          }
+        >
+          {queueItems.length === 0 ? (
+            <p className="m-0 py-4 text-sm text-[var(--text-muted)]">
+              {t("当前没有运行中或排队中的整理任务（最多支持 {0} 个大模型任务并发）", maxConc)}
+            </p>
+          ) : (
+            <ul className="m-0 list-none divide-y divide-[var(--border-hairline)] p-0">
+              {queueItems.map((item) => {
+                const meta = queueStatusMeta(item, t);
+                const isActive = ACTIVE_STATUSES.has(item.status);
+                const isPaused = item.status === "paused" || item.paused;
+                const isCancelling = item.status === "cancelling";
+                const ts = item.finished_at ?? item.started_at ?? item.created_at;
+                return (
+                  <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone={meta.tone}>
+                          {item.status === "running" && <Loader2 className="h-3 w-3 motion-safe:animate-spin" aria-hidden="true" />}
+                          <span>{meta.label}</span>
+                        </Badge>
+                        <span className="truncate text-sm font-medium text-[var(--text-primary)]">{item.label}</span>
+                        <Badge tone="neutral">{item.trigger === "auto" ? t("自动") : t("手动")}</Badge>
+                        <span className="text-xs tabular-nums text-[var(--text-muted)]">{fmtClock(ts, lang)}</span>
+                      </div>
+                      {(item.detail || item.error) && (
+                        <div className={`text-xs ${item.error ? "text-[var(--bad-fg)]" : "text-[var(--text-muted)]"}`}>
+                          {item.error ?? item.detail}
+                        </div>
+                      )}
+                    </div>
+                    {isActive && (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {!isCancelling && (
+                          isPaused ? (
+                            <Button size="sm" variant="ghost" onClick={() => void organize.resumeTask(item.id)}>
+                              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{t("恢复")}</span>
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="ghost" onClick={() => void organize.pauseTask(item.id)}>
+                              <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{t("暂停")}</span>
+                            </Button>
+                          )
+                        )}
+                        <Button size="sm" variant="danger-ghost" disabled={isCancelling} onClick={() => void organize.cancelTask(item.id)}>
+                          <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{t("取消")}</span>
+                        </Button>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Card>
+      )}
     </div>
   );
 }

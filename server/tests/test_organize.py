@@ -311,7 +311,7 @@ def test_reorganize_memory_single_edited_and_errors() -> None:
         remote_client = TestClient(create_app(rt), base_url="http://example.com", client=("203.0.113.10", 1))
         assert remote_client.post("/api/admin/memories/reorganize", json={"id": orig.id}, headers=h).status_code in (401, 403)
 
-        with rt.summarizer.lock:
+        with rt.summarizer._memory_lock(int(orig.id[2:])):
             assert c.post("/api/admin/memories/reorganize", json={"id": orig.id}, headers=h).status_code == 400
 
         r = c.post("/api/admin/memories/reorganize", json={"id": orig.id}, headers=h)

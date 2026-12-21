@@ -19,6 +19,7 @@ from .. import dimension_inference
 from ..context_rules import BASE_RULE_KEY, DEFAULT_CONTEXT_RULES
 from ..journal_browse import dialogue_candidates
 from ..llm import ChatClient, LLMError
+from ..llm_queue import TaskCancelled, TaskControl
 from ..sanitize import sanitize_text
 from ..store import Principal
 from ..summarize import SYSTEM_SOURCE, parse_json_object
@@ -124,8 +125,11 @@ class ContextOrganizer:
     def _call(self, messages):
         if self.probe_at:
             raise LLMError("整理模型暂停中")
+        chat = self._chat
+        if chat is None:
+            raise LLMError("整理模型未配置")
         try:
-            reply = self._chat.chat(messages)
+            reply = chat.chat(messages)
         except LLMError as err:
             if _matches_llm_error(_GATEWAY_PAUSE_RE, err):
                 self._record_gateway_failure()
@@ -135,7 +139,8 @@ class ContextOrganizer:
         return reply
 
     def _call_fallback_for_json(self, messages):
-        fb = getattr(self._chat, "fallback", None)
+        chat = self._chat
+        fb = getattr(chat, "fallback", None)
         if fb is None:
             return None
         try:
@@ -151,10 +156,11 @@ class ContextOrganizer:
 
     def _resume(self):
         now = self.ctx._now()
-        if not self.probe_at or now < self.probe_at:
+        chat = self._chat
+        if chat is None or not self.probe_at or now < self.probe_at:
             return False
         try:
-            reply = self._chat.chat([{"role": "user", "content": "Reply only OK"}])
+            reply = chat.chat([{"role": "user", "content": "Reply only OK"}])
             if (reply.content or "").strip().upper() != "OK":
                 raise LLMError("探测未通过")
         except Exception:
@@ -166,17 +172,25 @@ class ContextOrganizer:
         self.ctx.store.set_status("organizer_model", "ok")
         return True
 
-    def tick(self, now: datetime | None = None) -> dict[str, int | None | bool]:
+    def tick(self, now: datetime | None = None, *, control: TaskControl | None = None) -> dict[str, int | None | bool]:
         if not self.lock.acquire(blocking=False):
             return {"organized": None, "failed": None, "busy": True}
         try:
-            result = self.run_once()
+            if control is not None:
+                control.checkpoint()
+            result = self.run_once(control=control)
             if self._chat is not None and not self.probe_at:
                 at = now or self.ctx._now()
+                if control is not None:
+                    control.checkpoint()
                 organize_session_summaries(self.ctx.store, self._chat, at)
+                if control is not None:
+                    control.checkpoint()
                 guidance = self.rules.get("project_guidance", DEFAULT_CONTEXT_RULES["project_guidance"])
                 if organize_project_summaries(self.ctx.store, self._chat, at, guidance) and self.ctx.wake_organizer:
                     self.ctx.wake_organizer()
+                if control is not None:
+                    control.checkpoint()
                 from .propagation import pending_person_calibration_wait_s, run_person_calibrations
 
                 calibrated = run_person_calibrations(self.ctx, self._chat, at)
@@ -357,11 +371,13 @@ class ContextOrganizer:
                 "UPDATE ctx_materials SET organize_state = 'pending', organize_error = NULL"
                 " WHERE organize_state = 'failed' AND id NOT IN (SELECT material_id FROM ctx_material_ignores)").rowcount
 
-    def run_once(self, limit: int = BATCH) -> dict[str, int | None | bool]:
+    def run_once(self, limit: int = BATCH, *, control: TaskControl | None = None) -> dict[str, int | None | bool]:
         if self._chat is None:
             return {"organized": None, "failed": None, "busy": False}
         if self.probe_at and not self._resume():
             return {"organized": 0, "failed": 0, "busy": False}
+        if control is not None:
+            control.checkpoint()
         # Keep backoff across restarts. A manual retry can still run immediately.
         now = to_iso(self.ctx._now())
         if self.ctx.repo.q("SELECT 1 FROM ctx_material_retries WHERE retry_at <= ? LIMIT 1", (now,)):
@@ -385,11 +401,16 @@ class ContextOrganizer:
         started = time.monotonic()
         snapshot = dict(self.rules)
         try:
-            prepared = self._prepare_batches(rows)
+            prepared = self._prepare_batches(rows, control=control)
+        except TaskCancelled:
+            raise
         except (ValueError, TypeError, KeyError, AttributeError):
             # A damaged historical payload must not block healthy queue entries.
             prepared = {}
         for m in rows:
+            if control is not None:
+                control.checkpoint()
+                control.set_progress(f"已整理 {done}/{len(rows)} 条材料")
             if self.probe_at and not isinstance(prepared.get(m["id"]), dict):
                 continue
             try:
@@ -403,6 +424,8 @@ class ContextOrganizer:
                     break
                 self._organize(m, response)
                 done += 1
+            except TaskCancelled:
+                raise
             except Exception as err:  # noqa: BLE001 - 任何失败都只标记材料,不影响其他材料与读取
                 if self.probe_at and isinstance(err, LLMError):
                     # The remainder stays pending. Batch failures count once per actual HTTP call.
@@ -775,7 +798,7 @@ class ContextOrganizer:
         self.ctx.store.set_status("organizer_model", "ok")
         return data
 
-    def _prepare_batches(self, rows):
+    def _prepare_batches(self, rows, *, control: TaskControl | None = None):
         """Only combine short inputs from one reporting identity and authorization snapshot."""
         groups = {}
         explicit_projects: dict[int, dict[str, Any] | None] = {}
@@ -836,11 +859,15 @@ class ContextOrganizer:
                     packet["project"] = {"id": explicit_proj["id"], "name": explicit_proj["name"]}
                 cost = len(json.dumps(packet, ensure_ascii=False).encode()) + 16
                 if size + cost > budget - len(todos_text.encode()) or len(batch) >= max_batch:
+                    if control is not None:
+                        control.checkpoint()
                     self._batch_request(prompt, known + todos_text, batch, prepared, set(group_open_todos))
                     batch, size = [], 0
                 if cost <= budget - len(todos_text.encode()):
                     batch.append(packet)
                     size += cost
+            if batch and control is not None:
+                control.checkpoint()
             self._batch_request(prompt, known + todos_text, batch, prepared, set(group_open_todos))
         for result in prepared.values():
             if isinstance(result, dict):

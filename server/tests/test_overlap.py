@@ -53,3 +53,14 @@ def test_merge_config_validation() -> None:
     for bad in (0.1, 1.0):
         with pytest.raises(ValueError):
             MergeConfig(enabled=True, min_similarity=bad)
+
+
+def test_short_unrelated_utterance_does_not_match_long_coalesced_clip() -> None:
+    """Regression: 30s coalesced transcripts must not match unrelated short clips via scattered 1-char hits."""
+    short = "这个不是这样子的"
+    long_unrelated = "下午在家丰雅写日记把字写好后再看一小会儿让眼睛休息一下这个滑滑梯不是结冰了吗你这样子跑来跑去小心碰到柜子"
+    assert not is_duplicate(short, long_unrelated, 0.6)
+    assert coverage(short, long_unrelated) < 0.6
+    # Contiguous real duplicate inside a long clip still matches.
+    long_real = "下午在家丰雅写日记把字写好后再看一小会儿这个不是这样子的你这样跑来跑去小心碰到柜子"
+    assert is_duplicate(short, long_real, 0.6)

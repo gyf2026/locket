@@ -6,7 +6,9 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+import threading
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
@@ -151,9 +153,40 @@ class OpenAICompatClient:
         self._owns_client = client is None
         self._client = client or httpx.Client(timeout=timeout_s)
         self._detected_limits: tuple[int, int] | None = None
+        self._limits_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._in_flight = 0
+        self._closing = False
+
+    @contextmanager
+    def _acquire_client(self) -> Iterator[httpx.Client]:
+        with self._state_lock:
+            if self._closing:
+                raise LLMError("模型客户端已更新，请重试")
+            self._in_flight += 1
+        try:
+            yield self._client
+        finally:
+            should_close = False
+            with self._state_lock:
+                self._in_flight = max(0, self._in_flight - 1)
+                if self._closing and self._in_flight == 0 and self._owns_client:
+                    should_close = True
+            if should_close:
+                try:
+                    self._client.close()
+                except Exception:
+                    pass
 
     def close(self) -> None:
-        if self._owns_client:
+        should_close = False
+        with self._state_lock:
+            if self._closing:
+                return
+            self._closing = True
+            if self._in_flight == 0 and self._owns_client:
+                should_close = True
+        if should_close:
             try:
                 self._client.close()
             except Exception:
@@ -179,12 +212,13 @@ class OpenAICompatClient:
 
     def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
         try:
-            with self._client.stream(method, self.base_url + path, headers=self._headers(), json=body) as resp:
-                raw = self._read_bounded(resp, f"{method} {path}")
-                if resp.status_code >= 400:
-                    detail = raw.decode("utf-8", errors="replace")[:200]
-                    raise LLMError(f"{method} {path} 返回 HTTP {resp.status_code}: {detail}")
-        except httpx.HTTPError as err:
+            with self._acquire_client() as client:
+                with client.stream(method, self.base_url + path, headers=self._headers(), json=body) as resp:
+                    raw = self._read_bounded(resp, f"{method} {path}")
+                    if resp.status_code >= 400:
+                        detail = raw.decode("utf-8", errors="replace")[:200]
+                        raise LLMError(f"{method} {path} 返回 HTTP {resp.status_code}: {detail}")
+        except (httpx.HTTPError, RuntimeError) as err:
             raise LLMError(f"无法连接 {urlparse(self.base_url).hostname}: {type(err).__name__}") from None
         try:
             return json.loads(raw)
@@ -197,54 +231,59 @@ class OpenAICompatClient:
             return (self.context_window, self.output_tokens)
         if self._detected_limits is not None:
             return self._detected_limits
-        if not self.base_url or not self.model:
-            self._detected_limits = (0, 0)
-            return self._detected_limits
-        ctx = 0
-        out = 0
-        try:
-            resp = self._client.get(self.base_url + "/models", headers=self._headers(), timeout=5.0)
-            if resp.status_code == 200:
-                data = resp.json()
-                entries = data.get("data", []) if isinstance(data, dict) else []
-                exact = None
-                suffix = None
-                for entry in entries:
-                    if not isinstance(entry, dict):
-                        continue
-                    mid = str(entry.get("id") or "")
-                    if mid == self.model:
-                        exact = entry
-                        break
-                    if suffix is None and (mid.endswith("/" + self.model) or self.model.endswith("/" + mid)):
-                        suffix = entry
-                chosen = exact or suffix
-                if chosen is not None:
-                    ctx, out = _extract_model_limits(chosen)
-        except Exception:
-            pass
-        if ctx <= 0 and is_local_url(self.base_url) and self.base_url.endswith("/v1"):
-            origin = self.base_url[:-3]
+        with self._limits_lock:
+            if self._detected_limits is not None:
+                return self._detected_limits
+            if not self.base_url or not self.model:
+                self._detected_limits = (0, 0)
+                return self._detected_limits
+            ctx = 0
+            out = 0
             try:
-                resp = self._client.post(f"{origin}/api/show", json={"name": self.model}, timeout=3.0)
+                with self._acquire_client() as client:
+                    resp = client.get(self.base_url + "/models", headers=self._headers(), timeout=5.0)
                 if resp.status_code == 200:
                     data = resp.json()
-                    if isinstance(data, dict):
-                        info = data.get("model_info") if isinstance(data.get("model_info"), dict) else {}
-                        for k, v in info.items():
-                            if k.endswith(".context_length"):
-                                found = _positive_int(v)
-                                if found:
-                                    ctx = found
-                                    break
-                        if ctx <= 0 and isinstance(data.get("parameters"), str):
-                            match = re.search(r"\bnum_ctx\s+(\d+)", data["parameters"])
-                            if match:
-                                ctx = int(match.group(1))
+                    entries = data.get("data", []) if isinstance(data, dict) else []
+                    exact = None
+                    suffix = None
+                    for entry in entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        mid = str(entry.get("id") or "")
+                        if mid == self.model:
+                            exact = entry
+                            break
+                        if suffix is None and (mid.endswith("/" + self.model) or self.model.endswith("/" + mid)):
+                            suffix = entry
+                    chosen = exact or suffix
+                    if chosen is not None:
+                        ctx, out = _extract_model_limits(chosen)
             except Exception:
                 pass
-        self._detected_limits = (ctx, out)
-        return self._detected_limits
+            if ctx <= 0 and is_local_url(self.base_url) and self.base_url.endswith("/v1"):
+                origin = self.base_url[:-3]
+                try:
+                    with self._acquire_client() as client:
+                        resp = client.post(f"{origin}/api/show", json={"name": self.model}, timeout=3.0)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        if isinstance(data, dict):
+                            info = data.get("model_info") if isinstance(data.get("model_info"), dict) else {}
+                            for k, v in info.items():
+                                if k.endswith(".context_length"):
+                                    found = _positive_int(v)
+                                    if found:
+                                        ctx = found
+                                        break
+                            if ctx <= 0 and isinstance(data.get("parameters"), str):
+                                match = re.search(r"\bnum_ctx\s+(\d+)", data["parameters"])
+                                if match:
+                                    ctx = int(match.group(1))
+                except Exception:
+                    pass
+            self._detected_limits = (ctx, out)
+            return self._detected_limits
 
     def effective_context_window(self, default: int = 32768) -> int:
         if self.context_window > 0:
@@ -286,77 +325,78 @@ class OpenAICompatClient:
         stream_bytes = 0
         raw_calls: dict[int, dict[str, Any]] = {}
         try:
-            with self._client.stream("POST", self.base_url + "/chat/completions", headers=self._headers(), json=body) as resp:
-                if resp.status_code >= 400:
-                    detail = self._read_bounded(resp, "POST /chat/completions").decode("utf-8", errors="replace")[:200]
-                    raise LLMError(f"POST /chat/completions 返回 HTTP {resp.status_code}: {detail}")
-                content_type = resp.headers.get("content-type", "").lower()
-                if "application/json" in content_type and "text/event-stream" not in content_type:
-                    raw = self._read_bounded(resp, "POST /chat/completions")
-                    try:
-                        data = json.loads(raw)
-                    except ValueError:
-                        raise LLMError("POST /chat/completions 返回的不是 JSON") from None
-                    try:
-                        message = data["choices"][0]["message"]
-                    except (KeyError, IndexError, TypeError):
-                        raise LLMError("模型返回格式不符合 OpenAI chat completions") from None
-                    text = message.get("content")
-                    calls = [_tool_call(c) for c in message.get("tool_calls") or []]
-                    if not calls and not (isinstance(text, str) and text.strip()):
-                        raise LLMError("模型返回空内容")
-                    if text and not calls:
-                        yield ("delta", text)
-                    yield ("reply", ChatReply(text, calls, serving_model=self.model))
-                    return
-                for raw_line in resp.iter_lines():
-                    stream_bytes += len(raw_line.encode("utf-8", errors="replace"))
-                    if stream_bytes > MAX_RESPONSE_BYTES:
-                        raise LLMError(f"POST /chat/completions 流式响应超过上限 ({MAX_RESPONSE_BYTES} bytes)")
-                    line = raw_line.strip()
-                    if not line or not line.startswith("data:"):
-                        continue
-                    payload = line[5:].strip()
-                    if payload == "[DONE]":
-                        break
-                    try:
-                        event = json.loads(payload)
-                    except ValueError:
-                        continue
-                    choices = event.get("choices") or []
-                    if not choices:
-                        continue
-                    delta = choices[0].get("delta") or {}
-                    text = delta.get("content")
-                    if isinstance(text, str) and text:
-                        chunks.append(text)
-                        if not has_visible:
-                            if text.strip():
-                                has_visible = True
-                                buffered = "".join(pending_ws) + text
-                                pending_ws.clear()
-                                yield ("delta", buffered)
-                            else:
-                                pending_ws.append(text)
-                        else:
-                            yield ("delta", text)
-                    for tc in delta.get("tool_calls") or []:
-                        if not isinstance(tc, dict):
-                            continue
-                        raw_idx = tc.get("index", 0)
+            with self._acquire_client() as client:
+                with client.stream("POST", self.base_url + "/chat/completions", headers=self._headers(), json=body) as resp:
+                    if resp.status_code >= 400:
+                        detail = self._read_bounded(resp, "POST /chat/completions").decode("utf-8", errors="replace")[:200]
+                        raise LLMError(f"POST /chat/completions 返回 HTTP {resp.status_code}: {detail}")
+                    content_type = resp.headers.get("content-type", "").lower()
+                    if "application/json" in content_type and "text/event-stream" not in content_type:
+                        raw = self._read_bounded(resp, "POST /chat/completions")
                         try:
-                            idx = int(raw_idx)
-                        except (TypeError, ValueError):
-                            idx = 0
-                        entry = raw_calls.setdefault(idx, {"id": "", "function": {"name": "", "arguments": ""}})
-                        if tc.get("id"):
-                            entry["id"] = str(tc["id"])
-                        fn = tc.get("function") or {}
-                        if fn.get("name"):
-                            entry["function"]["name"] += str(fn["name"])
-                        if fn.get("arguments"):
-                            entry["function"]["arguments"] += str(fn["arguments"])
-        except httpx.HTTPError as err:
+                            data = json.loads(raw)
+                        except ValueError:
+                            raise LLMError("POST /chat/completions 返回的不是 JSON") from None
+                        try:
+                            message = data["choices"][0]["message"]
+                        except (KeyError, IndexError, TypeError):
+                            raise LLMError("模型返回格式不符合 OpenAI chat completions") from None
+                        text = message.get("content")
+                        calls = [_tool_call(c) for c in message.get("tool_calls") or []]
+                        if not calls and not (isinstance(text, str) and text.strip()):
+                            raise LLMError("模型返回空内容")
+                        if text and not calls:
+                            yield ("delta", text)
+                        yield ("reply", ChatReply(text, calls, serving_model=self.model))
+                        return
+                    for raw_line in resp.iter_lines():
+                        stream_bytes += len(raw_line.encode("utf-8", errors="replace"))
+                        if stream_bytes > MAX_RESPONSE_BYTES:
+                            raise LLMError(f"POST /chat/completions 流式响应超过上限 ({MAX_RESPONSE_BYTES} bytes)")
+                        line = raw_line.strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        payload = line[5:].strip()
+                        if payload == "[DONE]":
+                            break
+                        try:
+                            event = json.loads(payload)
+                        except ValueError:
+                            continue
+                        choices = event.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+                        text = delta.get("content")
+                        if isinstance(text, str) and text:
+                            chunks.append(text)
+                            if not has_visible:
+                                if text.strip():
+                                    has_visible = True
+                                    buffered = "".join(pending_ws) + text
+                                    pending_ws.clear()
+                                    yield ("delta", buffered)
+                                else:
+                                    pending_ws.append(text)
+                            else:
+                                yield ("delta", text)
+                        for tc in delta.get("tool_calls") or []:
+                            if not isinstance(tc, dict):
+                                continue
+                            raw_idx = tc.get("index", 0)
+                            try:
+                                idx = int(raw_idx)
+                            except (TypeError, ValueError):
+                                idx = 0
+                            entry = raw_calls.setdefault(idx, {"id": "", "function": {"name": "", "arguments": ""}})
+                            if tc.get("id"):
+                                entry["id"] = str(tc["id"])
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                entry["function"]["name"] += str(fn["name"])
+                            if fn.get("arguments"):
+                                entry["function"]["arguments"] += str(fn["arguments"])
+        except (httpx.HTTPError, RuntimeError) as err:
             raise LLMError(f"无法连接 {urlparse(self.base_url).hostname}: {type(err).__name__}") from None
         parsed_calls = [_tool_call(raw_calls[idx]) for idx in sorted(raw_calls)]
         full_content = "".join(chunks) or None

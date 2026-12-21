@@ -1119,6 +1119,9 @@ export function TimelineView({
               item={row.memory}
               selectable={batchMode}
               selected={Boolean(selectedMemIds[row.id])}
+              reorganizeStatus={live.organize?.queue?.items.find(
+                (q) => q.target === row.memory.id && (q.status === "queued" || q.status === "running" || q.status === "paused" || q.status === "cancelling"),
+              )?.status}
               onToggleSelect={(id, checked) =>
                 setSelectedMemIds((prev) => ({ ...prev, [id]: checked }))
               }
