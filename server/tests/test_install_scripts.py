@@ -13,7 +13,7 @@ SH = ROOT / "install.sh"
 PS1 = ROOT / "install.ps1"
 REC_SH = ROOT / "install-recorder.sh"
 REC_PS1 = ROOT / "install-recorder.ps1"
-RAW = "https://raw.githubusercontent.com/gyf2026/locket/main/"
+RAW = "https://raw.githubusercontent.com/gyf2026/locket-memory/main/"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows 上没有 sh")

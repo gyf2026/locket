@@ -151,6 +151,12 @@ def allowed_mcp_tools(p: PrincipalLike, *, schedule_cleanup: bool = False) -> li
         tools.extend(["get_handoff", "list_project_history"])
     if "memory:read" in eff:
         tools.append("list_agent_conversations")
+    if is_owner or "commitments:read" in eff:
+        tools.append("list_todos")
+    if is_owner or "commitments:write" in eff:
+        tools.append("create_todo")
+    if is_owner or ("commitments:read" in eff and "commitments:write" in eff):
+        tools.append("update_todo")
     if is_owner or "transcript:read" in eff:
         tools.append("search_transcript")
     if is_owner or ("memory:read" in eff and "transcript:read" in eff):

@@ -82,7 +82,7 @@ const PERSISTED_DIRTY_FIELDS = new Set([
   "selectedDevice",
   "mergeThreshold",
 ]);
-const FIRMWARE_URL = "https://github.com/gyf2026/locket/tree/main/firmware/esp32s3-xingzhi-cube-1.54tft-wifi";
+const FIRMWARE_URL = "https://github.com/gyf2026/locket-memory/tree/main/firmware/esp32s3-xingzhi-cube-1.54tft-wifi";
 
 export interface DevicesViewProps {
   route: ParsedRoute;

@@ -102,5 +102,5 @@ require_token = false
 
 [updates]
 check_enabled = true          # 自动检查 GitHub 正式版更新(不上传任何设备或使用信息)
-repo = "gyf2026/locket"
+repo = "gyf2026/locket-memory"
 mirror = ""                   # 可选:GitHub 下载镜像前缀,如 https://gh-proxy.com/

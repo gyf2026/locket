@@ -34,7 +34,7 @@ Windows 便携版仍使用 ZIP。使用时先解压整个压缩包，再打开 *
 Windows 1.7.3 及更早版本的更新程序可能在退出后未能启动安装脚本。遇到这种情况，可在新的 PowerShell 窗口直接运行官方脚本，先尝试增量更新。
 
 ```powershell
-irm https://raw.githubusercontent.com/gyf2026/locket/main/install-recorder.ps1 | iex
+irm https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-recorder.ps1 | iex
 ```
 
 如果增量更新仍失败，在「版本与更新」复制对应平台的更新命令。macOS 请粘贴到「终端」，Windows 请粘贴到 PowerShell。命令调用官方脚本下载完整安装包，连接配置和待上传录音会保留。也可以先查看 [macOS 更新脚本](../install-recorder.sh)或 [Windows 更新脚本](../install-recorder.ps1)。

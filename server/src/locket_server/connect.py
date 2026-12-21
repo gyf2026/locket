@@ -577,6 +577,11 @@ def _prompt_zh(
             lines.append("- 你拥有 `sensitive:read` 权限，可在已有类别读取权限的范围内查阅敏感事实与依据。")
     if can_memory_read and not bounded:
         lines.append("- 用 `list_agent_conversations` 查 Agent 会话（含与项目相关的会话）的最新摘要与历史。")
+    if can_commitments_read:
+        lines.append("- 用 `list_todos` 直接读取结构化待办与承诺清单（与网页待办清单一致，含上下文事实与授权范围内的录音提取待办；支持 `category`、`status`、`query`、`project`/`entity_id` 和游标翻页）。")
+    if can_commitments_write:
+        todo_update_note = "；用 `update_todo` 标记完成/重新打开或修改自己创建的待办正文与截止时间" if can_commitments_read else ""
+        lines.append(f"- 用 `create_todo` 直接写入结构化待办或他人承诺（同步生效，无需等待后台整理）{todo_update_note}。")
     if can_transcript_read and not bounded:
         conv_note = "；读取某条交谈或摘要对应的原话与说话人用 `get_conversation`" if can_memory_read else ""
         lines.append(f"- 用 `search_transcript` 搜索原始或校对后的语音转写{conv_note}。")
@@ -729,6 +734,11 @@ def _prompt_en(
             lines.append("- With `sensitive:read`, you may read sensitive facts and evidence in categories you can read.")
     if can_memory_read and not bounded:
         lines.append("- Use `list_agent_conversations` to browse Agent conversations (including project-related ones), with their latest summaries and history.")
+    if can_commitments_read:
+        lines.append("- Use `list_todos` for direct structured reads of to-dos and commitments (unified with the web task list, including facts and authorized recording-extracted tasks; supports `category`, `status`, `query`, `project`/`entity_id`, and cursor pagination).")
+    if can_commitments_write:
+        todo_update_note = "; use `update_todo` to toggle done/reopen or edit content and due dates of to-dos you created" if can_commitments_read else ""
+        lines.append(f"- Use `create_todo` to create structured to-dos or commitments directly (immediately confirmed without waiting for background organization){todo_update_note}.")
     if can_transcript_read and not bounded:
         conv_hint = " Use `get_conversation` to verify conversation quotes and speakers." if can_memory_read else ""
         lines.append(f"- Use `search_transcript` to search original and corrected speech transcripts.{conv_hint}")

@@ -17,8 +17,8 @@ export type DesktopPlatform = "macos" | "windows";
 type DesktopMode = "local" | "lan" | "tailscale" | "public";
 
 const CLI_INSTALL_COMMANDS: Record<DesktopPlatform, string> = {
-  macos: "curl -LsSf https://raw.githubusercontent.com/gyf2026/locket/main/install-recorder.sh | sh",
-  windows: 'powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install-recorder.ps1 | iex"',
+  macos: "curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-recorder.sh | sh",
+  windows: 'powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-recorder.ps1 | iex"',
 };
 
 const DOWNLOADS = {

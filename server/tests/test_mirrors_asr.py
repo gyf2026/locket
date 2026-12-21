@@ -80,7 +80,7 @@ def test_rewrite_hf_url_and_resolve_github_urls() -> None:
     assert rewrite_hf_url("https://huggingface.co/a/b", "https://hf-mirror.com/") == "https://hf-mirror.com/a/b"
     assert rewrite_hf_url("https://example.com/file.bin", "https://hf-mirror.com") == "https://example.com/file.bin"
 
-    gh = "https://github.com/gyf2026/locket/releases/download/v1.0.0/pkg.tar.gz"
+    gh = "https://github.com/gyf2026/locket-memory/releases/download/v1.0.0/pkg.tar.gz"
     assert resolve_github_urls(gh, "") == [gh]
     assert resolve_github_urls(gh, "https://gh-proxy.com/") == [f"https://gh-proxy.com/{gh}", gh]
     assert resolve_github_urls(f"https://gh-proxy.com/{gh}", "https://gh-proxy.com") == [f"https://gh-proxy.com/{gh}"]
@@ -271,15 +271,15 @@ def test_updater_falls_back_to_direct_github_on_mirror_failure(tmp_path: Path) -
                     "tag_name": "v1.1.0",
                     "draft": False,
                     "prerelease": False,
-                    "html_url": "https://github.com/gyf2026/locket/releases/tag/v1.1.0",
+                    "html_url": "https://github.com/gyf2026/locket-memory/releases/tag/v1.1.0",
                     "assets": [
                         {
                             "name": "locket-v1.1.0.tar.gz",
-                            "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.1.0/locket-v1.1.0.tar.gz",
+                            "browser_download_url": "https://github.com/gyf2026/locket-memory/releases/download/v1.1.0/locket-v1.1.0.tar.gz",
                         },
                         {
                             "name": "SHA256SUMS.txt",
-                            "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.1.0/SHA256SUMS.txt",
+                            "browser_download_url": "https://github.com/gyf2026/locket-memory/releases/download/v1.1.0/SHA256SUMS.txt",
                         },
                     ],
                 }],
@@ -293,7 +293,7 @@ def test_updater_falls_back_to_direct_github_on_mirror_failure(tmp_path: Path) -
     mgr = UpdateManager(
         repo_root=repo,
         current_version="1.0.0",
-        config_fn=lambda: UpdateConfig(check_enabled=True, repo="gyf2026/locket", mirror="https://gh-proxy.com"),
+        config_fn=lambda: UpdateConfig(check_enabled=True, repo="gyf2026/locket-memory", mirror="https://gh-proxy.com"),
         in_container_fn=lambda: False,
         http_client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
@@ -302,8 +302,8 @@ def test_updater_falls_back_to_direct_github_on_mirror_failure(tmp_path: Path) -
     assert mgr.apply_update_sync(
         target_version="1.1.0",
         asset_name="locket-v1.1.0.tar.gz",
-        asset_url="https://github.com/gyf2026/locket/releases/download/v1.1.0/locket-v1.1.0.tar.gz",
-        sums_url="https://github.com/gyf2026/locket/releases/download/v1.1.0/SHA256SUMS.txt",
+        asset_url="https://github.com/gyf2026/locket-memory/releases/download/v1.1.0/locket-v1.1.0.tar.gz",
+        sums_url="https://github.com/gyf2026/locket-memory/releases/download/v1.1.0/SHA256SUMS.txt",
         mirror="https://gh-proxy.com",
     )
     assert any("gh-proxy.com" in u for u in seen)

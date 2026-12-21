@@ -3,7 +3,7 @@ name: locket
 description: Use the user's Locket memory & context hub through its MCP tools. Check permissions and sync_policy with get_my_permissions, resume projects with get_handoff, query facts across work and life with query_facts and resolve_entity, verify original materials with get_evidence, track incremental changes with list_changes, report facts or text with report, update/correct facts with update_fact, confirm with confirm_fact (review:manage or admin), and check speech transcripts with search_transcript and get_conversation.
 license: MIT
 metadata:
-  homepage: https://github.com/gyf2026/locket
+  homepage: https://github.com/gyf2026/locket-memory
 ---
 
 # Locket: shared memory & cross-agent context

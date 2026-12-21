@@ -36,7 +36,7 @@ function makeRelease(tag, assetNames) {
     prerelease: false,
     assets: assetNames.map(name => ({
       name,
-      browser_download_url: `https://github.com/gyf2026/locket/releases/download/${tag}/${name}`,
+      browser_download_url: `https://github.com/gyf2026/locket-memory/releases/download/${tag}/${name}`,
     })),
   };
 }
@@ -93,7 +93,7 @@ test("selectRecorderRelease picks platform/arch/portable assets strictly", () =>
 
   const linuxFallback = selectRecorderRelease(release, "linux", "x64");
   assert.equal(linuxFallback.canAutoUpdate, false);
-  assert.equal(linuxFallback.releaseUrl, "https://github.com/gyf2026/locket/releases/tag/v1.0.20");
+  assert.equal(linuxFallback.releaseUrl, "https://github.com/gyf2026/locket-memory/releases/tag/v1.0.20");
 
   const untrusted = makeRelease("v1.0.20", ["recorder-locket-macos-arm64.zip", "SHA256SUMS.txt"]);
   untrusted.assets[0].browser_download_url = "https://evil.example/evil.zip";
@@ -211,7 +211,7 @@ test("backend update supports local loopback and remote console_token, rejects m
         latest_version: "1.0.19",
         available: true,
         can_auto_update: true,
-        release_url: "https://github.com/gyf2026/locket/releases/tag/v1.0.19",
+        release_url: "https://github.com/gyf2026/locket-memory/releases/tag/v1.0.19",
         apply: { state: "idle", message: "", downloaded_bytes: 0, total_bytes: 0 },
       }),
     };
@@ -532,7 +532,7 @@ for (const [platform, failure] of [["darwin", null], ["win32", null], ["darwin",
 }
 
 test("GitHub quota fallback pins both desktop platforms to the official release and keeps incremental updates", async () => {
-  const base = "https://github.com/gyf2026/locket/releases";
+  const base = "https://github.com/gyf2026/locket-memory/releases";
   const files = ["recorder-locket-macos-arm64.zip", "recorder-locket-windows-x64-setup.exe",
     "recorder-locket-app.asar", "recorder-locket-manifest.json", "locket-v1.7.12.zip"];
   const sums = files.map(name => "c".repeat(64) + "  " + name).join("\n");
@@ -556,8 +556,8 @@ test("GitHub quota fallback pins both desktop platforms to the official release 
 });
 
 test("quota fallback rejects other repositories, prereleases and malformed checksums", async () => {
-  for (const target of ["other/repo/releases/tag/v1.7.12", "gyf2026/locket/releases/tag/v1.7.12-beta",
-    "gyf2026/locket/releases/tag/v1.7.12"]) {
+  for (const target of ["other/repo/releases/tag/v1.7.12", "gyf2026/locket-memory/releases/tag/v1.7.12-beta",
+    "gyf2026/locket-memory/releases/tag/v1.7.12"]) {
     const send = async url => {
       if (url.includes("/latest/download/")) return { status: 403 };
       if (url.endsWith("/latest")) return { ok: true, url: "https://github.com/" + target };
@@ -574,5 +574,5 @@ test("an up-to-date recorder needs only the public Latest manifest", async () =>
     return { ok: true, json: async () => ({ format: 3, version: "1.7.12" }) };
   }, "1.7.12", "darwin", "arm64");
   assert.equal(info.available, false);
-  assert.deepEqual(calls, ["https://github.com/gyf2026/locket/releases/latest/download/recorder-locket-manifest.json"]);
+  assert.deepEqual(calls, ["https://github.com/gyf2026/locket-memory/releases/latest/download/recorder-locket-manifest.json"]);
 });

@@ -47,7 +47,7 @@ def test_repo_and_workspace_path_validation() -> None:
     assert is_workspace_path("~/code/locket") is True
     assert is_workspace_path(r"D:\其他AI项目\Kiroween-Locket") is True
     assert is_workspace_path("Antigravity 全局插件 locket 与定时任务") is False
-    assert is_workspace_path("https://github.com/gyf2026/locket") is False
+    assert is_workspace_path("https://github.com/gyf2026/locket-memory") is False
     assert is_workspace_path("branch main，修改 connect.py") is False
 
 

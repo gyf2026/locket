@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 
 RULES_PATH = Path(__file__).with_name("memory_rules.json")
-RULES_URL = "https://raw.githubusercontent.com/gyf2026/locket/main/server/src/locket_server/memory_rules.json"
+RULES_URL = "https://raw.githubusercontent.com/gyf2026/locket-memory/main/server/src/locket_server/memory_rules.json"
 DEFAULT_MEMORY_RULES: dict[str, str] = json.loads(RULES_PATH.read_text(encoding="utf-8"))
 MAX_RULE_CHARS = 12_000
 
@@ -26,9 +26,9 @@ def rule_overrides(values: object) -> dict[str, str]:
     return {key: text.strip() for key, text in values.items()}
 
 
-def fetch_repository_rules(*, mirror: str = "", repo: str = "gyf2026/locket") -> dict[str, str]:
-    clean_repo = (repo or "").strip().strip("/") or "gyf2026/locket"
-    url = RULES_URL if clean_repo == "gyf2026/locket" else (
+def fetch_repository_rules(*, mirror: str = "", repo: str = "gyf2026/locket-memory") -> dict[str, str]:
+    clean_repo = (repo or "").strip().strip("/") or "gyf2026/locket-memory"
+    url = RULES_URL if clean_repo == "gyf2026/locket-memory" else (
         f"https://raw.githubusercontent.com/{clean_repo}/main/server/src/locket_server/memory_rules.json"
     )
     if (mirror or "").strip():

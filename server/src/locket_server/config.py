@@ -90,7 +90,7 @@ DEFAULTS: dict[str, Any] = {
     "access": {"public_url": "", "docker_lan_url": "", "require_token": False, "password_hash": ""},
     "retention": {"audio_hours": 24},
     "search": {"semantic": True, "min_score": 0.35, "model_dir": ""},  # 语义检索:本地向量模型,和关键词检索合并(需求 23)
-    "updates": {"check_enabled": True, "repo": "gyf2026/locket", "mirror": ""},
+    "updates": {"check_enabled": True, "repo": "gyf2026/locket-memory", "mirror": ""},
 }
 
 LOCAL_HOSTNAMES = {"localhost", "host.docker.internal"}
@@ -192,7 +192,7 @@ class SearchConfig:
 @dataclass(frozen=True)
 class UpdateConfig:
     check_enabled: bool = True
-    repo: str = "gyf2026/locket"
+    repo: str = "gyf2026/locket-memory"
     mirror: str = ""
 
 
@@ -464,7 +464,7 @@ def _build(m: dict[str, Any], path: Path | None) -> Config:
         },
         updates=UpdateConfig(
             check_enabled=bool(m["updates"]["check_enabled"]),
-            repo=str(m["updates"]["repo"]).strip() or "gyf2026/locket",
+            repo=str(m["updates"]["repo"]).strip() or "gyf2026/locket-memory",
             mirror=str(m["updates"]["mirror"]).strip().rstrip("/"),
         ),
     )

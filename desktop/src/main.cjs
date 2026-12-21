@@ -772,7 +772,7 @@ function registerIpc() {
     return pollBackendUpdateStatus(send, config);
   });
   handle("open-release-url", async targetUrl => {
-    if (typeof targetUrl !== "string" || !targetUrl.startsWith("https://github.com/gyf2026/locket/releases")) {
+    if (typeof targetUrl !== "string" || !targetUrl.startsWith("https://github.com/gyf2026/locket-memory/releases")) {
       throw new Error("无效的发布页地址。");
     }
     await shell.openExternal(targetUrl);

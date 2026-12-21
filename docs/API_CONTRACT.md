@@ -158,7 +158,7 @@ HTTP 列表接口使用 `limit`（默认 20，上限 100）和 `offset`（默认
 - 管理后台：`/api/admin/log`、`/api/admin/trash`、`/api/admin/search`、`/api/admin/segments`
 - 仪表盘：`/api/memories`、`/api/commitments`
 
-MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_agent_conversations`、`query_facts`、`recall` 和 `list_changes` 统一用 `cursor`。首调用省略，续读把返回的 `next_cursor` 原样传回，并保留相同筛选条件。普通分页到末尾返回 `next_cursor: null`。`list_changes` 即使 `has_more: false` 也返回续读游标，处理完当前页后可保存供下次同步。`query_facts` 有 24 KB 响应预算。
+MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_agent_conversations`、`list_todos`、`query_facts`、`recall` 和 `list_changes` 统一用 `cursor`。首调用省略，续读把返回的 `next_cursor` 原样传回，并保留相同筛选条件。普通分页到末尾返回 `next_cursor: null`。`list_changes` 即使 `has_more: false` 也返回续读游标，处理完当前页后可保存供下次同步。`query_facts` 有 24 KB 响应预算。
 
 `/api/admin/projects` 不分页。
 
@@ -250,6 +250,9 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 | `link_evidence` / `list_linked_evidence` | 写入权限 / 任意读取权限 | 在 `fact`/`memory`/`segment`/`input_event` 之间建立关联或查询关联证据；查询仅返回当前令牌实时有权限读取的节点，缺少权限的节点从结果中过滤。 |
 | `get_insights` / `respond_insight` | 任意读取权限 / 写入、`review:manage` 或 `admin` | 获取基于当前授权可见依据的轻量主动洞察（`commitment_due`、`confirmed_preference`、`past_failure`、`conflict_or_blocker`），或提交 `confirm`/`dismiss`/`complete`/`suppress` 核对响应；任何依据无权或撤权时整条不返回，暂时抑制按期限生效。反馈时重新检查依据可见性，普通接入还需相关事实的类别写权限、项目写入范围和适用的敏感编辑权限。 |
 | `list_changes` | 任意 `*:read` | 增量读取事实状态变化。处理后保存 `next_cursor`，后续用 `cursor` 续读。 |
+| `list_todos` | `commitments:read`；敏感待办另需 `sensitive:read` | 直接读取结构化待办与承诺清单，与网页「待办清单」共享同一合并逻辑（含上下文事实与授权范围内的录音摘要待办）。支持 `category`（`my_todos`/`their_commitments`/`all`）、`status`（`open`/`done`/`other`/`all`）、`query`、`project`/`entity_id`、`include_proposed` 与 `cursor` 翻页。自动排除本人隐藏项；项目受限或隐私过滤令牌仅返回授权范围内的结构化待办（`partial: true`）。 |
+| `create_todo` | `commitments:write`；敏感待办另需 `sensitive:write` | 直接创建一条结构化待办或他人承诺（同步写入为 `confirmed`，无需等待后台整理，立即可在 `list_todos` 和网页待办清单查询）。支持 `category`、`due_at`（带时区 ISO 8601）、`project`/`entity_id`、`person`、幂等键 `topic_key`、`sensitivity` 与 `note`。项目受限令牌须指定已授权写入的项目且不支持同时绑定人物。 |
+| `update_todo` | `commitments:read` + `commitments:write`；敏感待办另需 `sensitive:read` + `sensitive:edit` | 更新 `list_todos` 返回的待办（`fact:...` 或 `todo:m:...`）：传 `done=true/false` 完成或重新打开（1:1 关联的事实与录音待办同步更新）；`fact:...` 还支持改 `statement`/`due_at`（已确认的他人或用户待办正文仅本人或 `admin` 可改，普通令牌可改自己创建的 `agent_reported` 待办或提议待办）。受限令牌不可操作 `todo:m:...`。 |
 | `confirm_fact` | `review:manage` 或 `admin`（或本人）+ 对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 确认（`confirm`）或驳回（`reject`）提议事实；确认会解决冲突的旧记录，驳回可恢复原记录。已确认事实只有本人在网页或 `admin` 可改。 |
 | `update_fact` | 对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 修改 `statement`、`due_at`、`state`（`done`/`cancelled` 等）、`sensitivity`，记录到 `ctx_fact_edits`。已确认事实的内容仅本人或 `admin` 可改。 |
 | `delete_fact` | `delete:own` 或 `admin + delete:any`，且对应类别 `*:read` + `*:write`；敏感另需 `sensitive:read` + `sensitive:edit` | 永久删除事实并清理 FTS5/向量及无引用的非 pending 材料。 |

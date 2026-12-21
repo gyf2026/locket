@@ -236,7 +236,10 @@ def build_mcp(
             notifier.register(ctx, principal.name)
             allowed = service.mcp_permissions(principal)["allowed_tools"]
             available = {t.name: t for t in result.tools}
-            common = ("get_my_permissions", "get_handoff", "report", "query_facts", "recall", "get_evidence")
+            common = (
+                "get_my_permissions", "get_handoff", "report", "query_facts", "recall", "get_evidence",
+                "list_todos", "create_todo", "update_todo",
+            )
             result.tools = [available[name] for name in dict.fromkeys((*common, *allowed))
                             if name in allowed and name in available]
             return result
@@ -275,11 +278,23 @@ def build_mcp(
                     resources.append(f"{key}:{res[key]}")
             if isinstance(res.get("fact"), dict) and type(res["fact"].get("id")) is int:
                 resources.append(f"fact_id:{res['fact']['id']}")
+            if isinstance(res.get("todo"), dict):
+                todo_obj = res["todo"]
+                if type(todo_obj.get("fact_id")) is int:
+                    resources.append(f"fact_id:{todo_obj['fact_id']}")
+                elif isinstance(todo_obj.get("id"), str) and todo_obj["id"]:
+                    resources.append(todo_obj["id"])
             for key in ("hits", "changes", "items", "requirements", "failed_attempts", "verification", "recent_progress", "decisions", "goal", "next", "blockers", "completed", "disputed"):
                 for item in (res.get(key) or [])[:20] if isinstance(res.get(key), list) else []:
                     if isinstance(item, dict):
                         value = item.get("fact_id", item.get("id"))
-                        if type(value) is int or (isinstance(value, str) and value.startswith(("s:", "m:")) and value[2:].isdigit()):
+                        if type(value) is int or (
+                            isinstance(value, str)
+                            and (
+                                (value.startswith(("s:", "m:")) and value[2:].isdigit())
+                                or value.startswith(("fact:", "todo:m:"))
+                            )
+                        ):
                             resources.append(str(value))
         if tool == "get_health" and service.store.write_failure is not None:
             return res
@@ -571,6 +586,81 @@ def build_mcp(
                 note=note,
             ),
             piggyback=False,
+        )
+
+    @mcp.tool(description="查询待办清单，统一合并上下文事实中的待办/承诺与录音摘要提取的待办（与网页待办清单口径一致）。"
+                          "支持 category（my_todos/their_commitments/all）、status（open/done/other/all）、"
+                          "关键词 query、项目 project/entity_id、是否含待确认提议 include_proposed 与 cursor 翻页。"
+                          "需要 commitments:read；敏感待办另需 sensitive:read。项目受限或隐私过滤令牌仅返回授权范围内的结构化待办（partial=true）。")
+    def list_todos(
+        ctx: Context,
+        category: Literal["my_todos", "their_commitments", "all"] = "my_todos",
+        status: Literal["open", "done", "other", "all"] = "open",
+        query: str = "",
+        project: str = "",
+        entity_id: int = 0,
+        include_proposed: bool = False,
+        limit: int = DEFAULT_LIMIT,
+        cursor: str = "",
+    ) -> dict[str, Any]:
+        from . import journal_tasks
+        return run_page(
+            ctx, "list_todos", cursor, limit,
+            lambda p, lim, off: journal_tasks.list_tasks(
+                service, p, lim, off,
+                category=category, status=status, query=query,
+                project=project, entity_id=entity_id or None,
+                include_proposed=include_proposed,
+            ),
+        )
+
+    @mcp.tool(description="直接创建一条结构化待办或他人承诺（同步落库为已确认状态，无需等待后台整理，立即可在网页待办清单和 list_todos 查询）。"
+                          "支持 category（my_todos/their_commitments）、可选 due_at（带时区 ISO 8601）、"
+                          "project 或 entity_id（关联已有项目）、person、幂等键 topic_key、sensitivity（normal/sensitive）和 note。"
+                          "需要 commitments:write；敏感待办另需 sensitive:write；项目受限令牌须指定已授权写入的项目。")
+    def create_todo(
+        ctx: Context,
+        statement: str,
+        category: Literal["my_todos", "their_commitments"] = "my_todos",
+        due_at: str = "",
+        project: str = "",
+        entity_id: int = 0,
+        person: str = "",
+        topic_key: str = "",
+        sensitivity: Literal["normal", "sensitive"] = "normal",
+        note: str = "",
+        client: str = "",
+    ) -> dict[str, Any]:
+        from . import journal_tasks
+        return run(
+            ctx, "create_todo",
+            lambda p: journal_tasks.create_task(
+                service, p,
+                statement=statement, category=category, due_at=due_at or None,
+                project=project, entity_id=entity_id or None, person=person,
+                topic_key=topic_key, sensitivity=sensitivity, note=note, client=client,
+            ),
+        )
+
+    @mcp.tool(description="更新 list_todos 返回的一条待办（fact:... 或 todo:m:...）："
+                          "可设置 done=true/false 完成或重新打开（fact 与关联录音待办自动同步）。"
+                          "fact:... 还支持修改 statement 或 due_at（传空串清除截止时间）；"
+                          "已确认的他人/用户待办正文仅本人或 admin 可改，普通令牌可改自己创建的 agent_reported 待办或提议待办。"
+                          "需要 commitments:read 与 commitments:write；敏感待办另需 sensitive:read 与 sensitive:edit。")
+    def update_todo(
+        ctx: Context,
+        id: str,  # noqa: A002 - 工具参数名面向 Agent
+        done: bool | None = None,
+        statement: str | None = None,
+        due_at: str | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        from . import journal_tasks
+        return run(
+            ctx, "update_todo",
+            lambda p: journal_tasks.update_task(
+                service, p, id, done=done, statement=statement, due_at=due_at, reason=reason,
+            ),
         )
 
     _context_tools(mcp, service, run)

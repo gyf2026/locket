@@ -1,7 +1,7 @@
 #!/bin/sh
 # Locket installer for macOS and Linux. Run again to upgrade; data, config and keys are kept.
 #
-#   curl -LsSf https://raw.githubusercontent.com/gyf2026/locket/main/install.sh | sh
+#   curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install.sh | sh
 #
 # Environment variables:
 #   LOCKET_HOME      install folder (default ~/Locket)
@@ -13,7 +13,7 @@
 #   LOCKET_DEFAULTS  set to 1 to answer every question with its default (no prompts)
 set -eu
 
-REPO="gyf2026/locket"
+REPO="gyf2026/locket-memory"
 DEFAULT_MIRROR="https://ghfast.top"
 REF="${LOCKET_REF:-main}"
 TARGET="${LOCKET_HOME:-$HOME/Locket}"

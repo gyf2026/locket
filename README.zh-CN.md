@@ -1,7 +1,9 @@
-# Locket
+# Locket Memory
 
-[![test](https://github.com/gyf2026/locket/actions/workflows/test.yml/badge.svg)](https://github.com/gyf2026/locket/actions/workflows/test.yml)
-[![release](https://github.com/gyf2026/locket/actions/workflows/release.yml/badge.svg)](https://github.com/gyf2026/locket/actions/workflows/release.yml)
+> Locket 本地记忆（仓库名 `locket-memory`）——给所有 AI 助手共用的一份本地记忆。
+
+[![test](https://github.com/gyf2026/locket-memory/actions/workflows/test.yml/badge.svg)](https://github.com/gyf2026/locket-memory/actions/workflows/test.yml)
+[![release](https://github.com/gyf2026/locket-memory/actions/workflows/release.yml/badge.svg)](https://github.com/gyf2026/locket-memory/actions/workflows/release.yml)
 
 **把项目进展、决定和个人记忆保存在自己的电脑或服务器上，让获授权的 AI 助手接着做。**
 
@@ -100,22 +102,22 @@ Windows 和 macOS 的试用者不需要预装 Git 或 Python。Recorder 安装�
 Windows 和 macOS 推荐通过命令行安装 Recorder，再由 Recorder 安装本机后端。Windows PowerShell 运行：
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install-recorder.ps1 | iex"
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-recorder.ps1 | iex"
 ```
 
 macOS 终端运行：
 
 ```bash
-curl -LsSf https://raw.githubusercontent.com/gyf2026/locket/main/install-recorder.sh | sh
+curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-recorder.sh | sh
 ```
 
 打开 Recorder 后，选择「在本地安装后端」或「启动并连接本地后端」，再点击「打开管理后台」。
 
-1. 从 [GitHub 正式发行页](https://github.com/gyf2026/locket/releases/latest) 下载 **Locket Recorder**。macOS 选择 Apple Silicon（`arm64`）或 Intel（`x64`）对应的 ZIP，解压后打开 **Locket Recorder.app**。Windows 运行 `recorder-locket-windows-x64-setup.exe`。
+1. 从 [GitHub 正式发行页](https://github.com/gyf2026/locket-memory/releases/latest) 下载 **Locket Recorder**。macOS 选择 Apple Silicon（`arm64`）或 Intel（`x64`）对应的 ZIP，解压后打开 **Locket Recorder.app**。Windows 运行 `recorder-locket-windows-x64-setup.exe`。
 2. 查看「本地后端」状态。已运行时点击「连接本地后端」，已安装但未启动时点击「启动并连接本地后端」。如果未检测到安装，点击「在本地安装后端」并确认安装目录。客户端会下载并校验正式后端包，启动本机服务（`127.0.0.1:8765`）。
 3. 在客户端点击「打开管理后台」配置转写、整理模型或 Agent 接入。开启 Funnel 后，客户端可自动授权连接自己安装的本机服务，已设置网页密码时仍需登录。要用客户端录音，点击「开始录音并上传」，按提示授予麦克风权限。控制台的「检查更新」也能获取较新的后端单独发行版。
 
-**让其他人试用**。推荐把本 README 和[最新 Releases](https://github.com/gyf2026/locket/releases/latest)发给对方，让每个人在自己的电脑上安装。若必须让他人访问你这台电脑上的同一个记忆库，请先配置 HTTPS 或 Tailscale，开启公网访问保护，再为每个人创建独立、最小权限的 Agent 接入。不要分享 owner 令牌，也不要直接暴露 `http://127.0.0.1:8765`。
+**让其他人试用**。推荐把本 README 和[最新 Releases](https://github.com/gyf2026/locket-memory/releases/latest)发给对方，让每个人在自己的电脑上安装。若必须让他人访问你这台电脑上的同一个记忆库，请先配置 HTTPS 或 Tailscale，开启公网访问保护，再为每个人创建独立、最小权限的 Agent 接入。不要分享 owner 令牌，也不要直接暴露 `http://127.0.0.1:8765`。
 
 ### 远程和云端部署
 
@@ -127,7 +129,7 @@ curl -LsSf https://raw.githubusercontent.com/gyf2026/locket/main/install-recorde
 
 Windows 和 macOS 录音客户端用户可[先更新客户端，再重装客户端管理的旧后端](docs/REINSTALL-1.7.1.md)。确认清除前请另行备份。
 
-从 v1.7.13 起，录音客户端读取最新联合版清单。客户端安装后端和后端在线更新读取独立的[后端版本文件](https://raw.githubusercontent.com/gyf2026/locket/updates/backend.json)，入口不可达时再查询发行列表。常规检查无需 GitHub Token，也不占用 REST API 额度。
+从 v1.7.13 起，录音客户端读取最新联合版清单。客户端安装后端和后端在线更新读取独立的[后端版本文件](https://raw.githubusercontent.com/gyf2026/locket-memory/updates/backend.json)，入口不可达时再查询发行列表。常规检查无需 GitHub Token，也不占用 REST API 额度。
 
 **从 v1.6.4 更新需要重新配置。请跳过旧控制台的增量更新，按[全新安装说明](docs/REINSTALL-1.7.0.md)保留旧目录并重装。**
 
@@ -136,13 +138,13 @@ Windows 和 macOS 录音客户端用户可[先更新客户端，再重装客户�
 macOS 或 Linux，在终端里运行：
 
 ```bash
-curl -LsSf https://raw.githubusercontent.com/gyf2026/locket/main/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install.sh | sh
 ```
 
 Windows，在 PowerShell 里运行：
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket-memory/main/install.ps1 | iex"
 ```
 
 这是独立安装本机后端的备用入口。若希望先获得桌面端体验，请优先运行上面的 Recorder 安装命令，再在 Recorder 中安装后端。直接运行后端脚本适合服务器、没有桌面环境或桌面包被系统拦截的情况。
@@ -165,8 +167,8 @@ Windows 更新时若提示端口 8765 被占用，先用 PowerShell 查看监听
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh     # 安装 uv（装完新开终端）
-git clone https://github.com/gyf2026/locket.git
-cd locket/server
+git clone https://github.com/gyf2026/locket-memory.git
+cd locket-memory/server
 uv sync --locked --no-dev --inexact
 uv run --no-sync locket serve     # 启动服务并打开管理后台
 ```
@@ -177,8 +179,8 @@ uv run --no-sync locket serve     # 启动服务并打开管理后台
 
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-git clone https://github.com/gyf2026/locket.git
-cd locket\server
+git clone https://github.com/gyf2026/locket-memory.git
+cd locket-memory\server
 uv sync --locked --no-dev --inexact
 uv run --no-sync locket serve
 ```
@@ -189,8 +191,8 @@ uv run --no-sync locket serve
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
-git clone https://github.com/gyf2026/locket.git
-cd locket/server
+git clone https://github.com/gyf2026/locket-memory.git
+cd locket-memory/server
 uv sync --locked --no-dev --inexact
 uv run --no-sync locket serve
 ```
@@ -308,7 +310,7 @@ Windows PowerShell 启动前运行 `$env:LOCKET_DATA_DIR = "./locket-restored"`�
 安装 [Docker Desktop](https://www.docker.com/products/docker-desktop/)（macOS、Windows）或 Docker Engine（Linux），在仓库根目录运行：
 
 ```bash
-git clone https://github.com/gyf2026/locket.git && cd locket
+git clone https://github.com/gyf2026/locket-memory.git && cd locket-memory
 cp locket.env.example locket.env      # 可选（Windows: copy locket.env.example locket.env）
 docker compose up -d --build
 docker compose exec locket locket token add 我 --scope owner

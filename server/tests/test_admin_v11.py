@@ -503,7 +503,7 @@ def test_windows_installer_redirects_to_official_release(rt: Runtime) -> None:
         assert filename in response.headers["Content-Disposition"]
     else:
         assert response.status_code == 307
-        assert response.headers["Location"] == f"https://github.com/gyf2026/locket/releases/latest/download/{filename}"
+        assert response.headers["Location"] == f"https://github.com/gyf2026/locket-memory/releases/latest/download/{filename}"
     assert local(rt).get("/downloads/arbitrary.exe").status_code == 404
 
     for asset in ("recorder-locket-app.asar", "recorder-locket-manifest.json", "install-recorder.sh", "install-recorder.ps1"):
@@ -517,7 +517,7 @@ def test_windows_installer_redirects_to_official_release(rt: Runtime) -> None:
     mirror_resp = local(rt).get("/downloads/recorder-locket-linux-x64.tar.gz", follow_redirects=False)
     if mirror_resp.status_code == 307:
         assert mirror_resp.headers["Location"] == (
-            "https://ghfast.top/https://github.com/gyf2026/locket/releases/latest/download/recorder-locket-linux-x64.tar.gz"
+            "https://ghfast.top/https://github.com/gyf2026/locket-memory/releases/latest/download/recorder-locket-linux-x64.tar.gz"
         )
 
 

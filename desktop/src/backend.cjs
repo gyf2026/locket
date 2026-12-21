@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { errorCode } = require("./recording-errors.cjs");
 
-const REPO = "gyf2026/locket";
+const REPO = "gyf2026/locket-memory";
 const STARTUP_TIMEOUT_MS = 120_000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 

@@ -1404,7 +1404,7 @@ def web_router(get_update_config: Callable[[], UpdateConfig] | None = None) -> A
 
     @router.get("/downloads/{filename}", include_in_schema=False)
     async def recorder_download(filename: str) -> Response:
-        repo = "gyf2026/locket"
+        repo = "gyf2026/locket-memory"
         mirror = ""
         if get_update_config is not None:
             cfg = get_update_config()

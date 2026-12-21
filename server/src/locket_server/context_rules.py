@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 
 RULES_PATH = Path(__file__).with_name("context_rules.json")
-RULES_URL = "https://raw.githubusercontent.com/gyf2026/locket/main/server/src/locket_server/context_rules.json"
+RULES_URL = "https://raw.githubusercontent.com/gyf2026/locket-memory/main/server/src/locket_server/context_rules.json"
 DEFAULT_CONTEXT_RULES: dict[str, str] = json.loads(RULES_PATH.read_text(encoding="utf-8"))
 MAX_RULE_CHARS = 20_000
 
@@ -72,14 +72,14 @@ def rules_digest(rules: dict[str, str]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
-def _repo_rules_url(filename: str, repo: str = "gyf2026/locket") -> str:
-    clean_repo = (repo or "").strip().strip("/") or "gyf2026/locket"
-    if clean_repo == "gyf2026/locket":
+def _repo_rules_url(filename: str, repo: str = "gyf2026/locket-memory") -> str:
+    clean_repo = (repo or "").strip().strip("/") or "gyf2026/locket-memory"
+    if clean_repo == "gyf2026/locket-memory":
         return RULES_URL.replace("context_rules.json", filename)
     return f"https://raw.githubusercontent.com/{clean_repo}/main/server/src/locket_server/{filename}"
 
 
-def fetch_repository_rules(*, mirror: str = "", repo: str = "gyf2026/locket") -> dict[str, str]:
+def fetch_repository_rules(*, mirror: str = "", repo: str = "gyf2026/locket-memory") -> dict[str, str]:
     rules = rule_overrides(_download_with_mirror(_repo_rules_url("context_rules.json", repo), mirror))
     rules.setdefault("project_guidance", DEFAULT_CONTEXT_RULES["project_guidance"])
     if rules.keys() != DEFAULT_CONTEXT_RULES.keys():
@@ -136,7 +136,7 @@ if not set(ALL_MCP_TEXT_KEYS) <= set(DEFAULT_MCP_RULES):
 _DEFAULT_MCP_CACHE = DEFAULT_MCP_RULES
 
 
-def fetch_mcp_rules(*, mirror: str = "", repo: str = "gyf2026/locket"):
+def fetch_mcp_rules(*, mirror: str = "", repo: str = "gyf2026/locket-memory"):
     return mcp_rules(_download_with_mirror(_repo_rules_url("mcp_rules.json", repo), mirror))
 
 

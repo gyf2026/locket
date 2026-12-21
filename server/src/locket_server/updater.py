@@ -698,7 +698,7 @@ class UpdateManager:
     def _discover_backend(self, client: httpx.Client, cfg: UpdateConfig) -> dict[str, Any]:
         # Only the official project publishes an independent backend pointer.
         base = f"https://github.com/{cfg.repo}/releases"
-        if cfg.repo == "gyf2026/locket":
+        if cfg.repo == "gyf2026/locket-memory":
             try:
                 index = client.get(f"https://raw.githubusercontent.com/{cfg.repo}/updates/backend.json", timeout=6)
                 index.raise_for_status()

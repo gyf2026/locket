@@ -1,6 +1,6 @@
 # Locket installer for Windows. Run again to upgrade; data, config and keys are kept.
 #
-#   powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
+#   powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket-memory/main/install.ps1 | iex"
 #
 # Environment variables:
 #   LOCKET_HOME      install folder (default %USERPROFILE%\Locket)
@@ -15,7 +15,7 @@
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"  # Invoke-WebRequest is much faster without the progress bar
 
-$Repo = "gyf2026/locket"
+$Repo = "gyf2026/locket-memory"
 $DefaultMirror = "https://ghfast.top"
 $Ref = if ($env:LOCKET_REF) { $env:LOCKET_REF } else { "main" }
 $Target = if ($env:LOCKET_HOME) { $env:LOCKET_HOME } else { Join-Path $HOME "Locket" }

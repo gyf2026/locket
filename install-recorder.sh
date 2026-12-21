@@ -1,7 +1,7 @@
 #!/bin/sh
 # Locket Recorder installer for macOS. Run again to upgrade; saved connection and queued audio are kept.
 #
-#   curl -LsSf https://raw.githubusercontent.com/gyf2026/locket/main/install-recorder.sh | sh
+#   curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-recorder.sh | sh
 #
 # Environment variables:
 #   LOCKET_MIRROR    optional GitHub download mirror prefix (e.g. https://gh-proxy.org)
@@ -10,7 +10,7 @@
 #   LOCKET_FULL_INSTALL  set to 1 to skip the incremental update and install the full app
 set -eu
 
-REPO="gyf2026/locket"
+REPO="gyf2026/locket-memory"
 APP_NAME="Locket Recorder.app"
 ASAR_ASSET="recorder-locket-app.asar"
 MANIFEST_ASSET="recorder-locket-manifest.json"

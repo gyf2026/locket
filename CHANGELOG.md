@@ -4,6 +4,11 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.57] - 2026-12-21
+
+- Added MCP todo tools (create, update, complete) with project-bounded token checks, `journal_hidden` handling and permission scopes; documented in the API contract.
+- Renamed the GitHub repository to `locket-memory` (brand unchanged, now "Locket Memory"). Installers, online update checks, rule updates, web UI links and docs point to `gyf2026/locket-memory`; old URLs keep redirecting.
+
 ## [1.7.56] - 2026-12-21
 
 - Added self-evolving speaker and relationship inference: expanded vocabulary with confirmed people, aliases, and projects; enabled 2-char Mandarin fuzzy phonetic matching strictly for person terms with up to 3 homophone candidates; injected 3-way person reference cards (`[人工确认]` vs `[自动推断]`); applied high-confidence `speaker_inferences` (including diarization `speaker:<N>` labels) without overriding confirmed/enrolled anchors; allowed auto-populated person notes (`note_origin="auto"`) without overwriting user notes; promoted recurring auto-corrections after 2 independent occurrences; and suppressed rejected/undone pairs via `rejected_glossary`.

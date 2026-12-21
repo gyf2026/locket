@@ -117,7 +117,7 @@ test("one-time pairing links validate origin and claim remote credentials", asyn
 test("backend bootstrap selects and verifies the platform's official release archive", () => {
   const tag = "v1.0.2";
   const release = { tag_name: tag, assets: ["locket-v1.0.2.zip", "locket-v1.0.2.tar.gz", "SHA256SUMS.txt"]
-    .map(name => ({ name, browser_download_url: `https://github.com/gyf2026/locket/releases/download/${tag}/${name}` })) };
+    .map(name => ({ name, browser_download_url: `https://github.com/gyf2026/locket-memory/releases/download/${tag}/${name}` })) };
   assert.equal(selectRelease(release, "darwin").archive, "locket-v1.0.2.tar.gz");
   const { archive } = selectRelease(release, "win32");
   assert.equal(archive, "locket-v1.0.2.zip");
@@ -437,7 +437,7 @@ test("install-time mirror fallback applies only during downloadReleaseArchive an
     tag_name: tag,
     assets: [archive, "SHA256SUMS.txt"].map(name => ({
       name,
-      browser_download_url: `https://github.com/gyf2026/locket/releases/download/${tag}/${name}`,
+      browser_download_url: `https://github.com/gyf2026/locket-memory/releases/download/${tag}/${name}`,
     })),
   };
 
@@ -445,13 +445,13 @@ test("install-time mirror fallback applies only during downloadReleaseArchive an
   const calls = [];
   const downloaded = await downloadReleaseArchive(async url => {
     calls.push(url);
-    if (url === "https://api.github.com/repos/gyf2026/locket/releases?per_page=10") {
+    if (url === "https://api.github.com/repos/gyf2026/locket-memory/releases?per_page=10") {
       return { ok: true, status: 200, json: async () => [older, releaseJson] };
     }
-    if (url === `https://github.com/gyf2026/locket/releases/download/${tag}/SHA256SUMS.txt`) {
+    if (url === `https://github.com/gyf2026/locket-memory/releases/download/${tag}/SHA256SUMS.txt`) {
       return { ok: true, status: 200, text: async () => sums };
     }
-    if (url === `https://custom-mirror.example/https://github.com/gyf2026/locket/releases/download/${tag}/${archive}`) {
+    if (url === `https://custom-mirror.example/https://github.com/gyf2026/locket-memory/releases/download/${tag}/${archive}`) {
       return { ok: true, status: 200, arrayBuffer: async () => bytes };
     }
     return { ok: false, status: 404 };
@@ -459,7 +459,7 @@ test("install-time mirror fallback applies only during downloadReleaseArchive an
 
   assert.equal(downloaded.archive, archive);
   assert.deepEqual(downloaded.bytes, bytes);
-  assert.ok(calls.some(u => u === "https://api.github.com/repos/gyf2026/locket/releases?per_page=10"));
+  assert.ok(calls.some(u => u === "https://api.github.com/repos/gyf2026/locket-memory/releases?per_page=10"));
   assert.equal(calls.filter(u => u.startsWith("https://custom-mirror.example/")).length, 1);
 
   await assert.rejects(
@@ -855,14 +855,14 @@ test("backend-only index bypasses quota and stays usable during API backoff", as
   let online = false;
   let apiCalls = 0;
   const send = async url => {
-    if (url === "https://raw.githubusercontent.com/gyf2026/locket/updates/backend.json") {
+    if (url === "https://raw.githubusercontent.com/gyf2026/locket-memory/updates/backend.json") {
       return { ok: online, json: async () => ({ format: 1, component: "backend", version: "1.7.13" }) };
     }
     if (url.startsWith("https://api.github.com/")) {
       apiCalls++;
       return { status: 429, headers: new Headers({ "Retry-After": "60" }) };
     }
-    assert.ok(url.startsWith("https://github.com/gyf2026/locket/releases/download/v1.7.13/"));
+    assert.ok(url.startsWith("https://github.com/gyf2026/locket-memory/releases/download/v1.7.13/"));
     if (url.endsWith("/SHA256SUMS.txt")) return { ok: true, text: async () => hash + "  locket-v1.7.13.zip" };
     return { ok: true, arrayBuffer: async () => bytes };
   };

@@ -1,7 +1,9 @@
-# Locket
+# Locket Memory
 
-[![test](https://github.com/gyf2026/locket/actions/workflows/test.yml/badge.svg)](https://github.com/gyf2026/locket/actions/workflows/test.yml)
-[![release](https://github.com/gyf2026/locket/actions/workflows/release.yml/badge.svg)](https://github.com/gyf2026/locket/actions/workflows/release.yml)
+> Locket Memory (repository: `locket-memory`) — one local memory for all your AI agents.
+
+[![test](https://github.com/gyf2026/locket-memory/actions/workflows/test.yml/badge.svg)](https://github.com/gyf2026/locket-memory/actions/workflows/test.yml)
+[![release](https://github.com/gyf2026/locket-memory/actions/workflows/release.yml/badge.svg)](https://github.com/gyf2026/locket-memory/actions/workflows/release.yml)
 
 **Keep decisions, project history and personal memories on your own computer or server. Let authorized AI assistants pick up where you left off.**
 
@@ -97,7 +99,7 @@ In the material rules editor, customize **Project organization and consolidation
 
 ### Local use with Locket Recorder
 
-1. Download **Locket Recorder** from [GitHub Releases](https://github.com/gyf2026/locket/releases/latest). On macOS, choose the ZIP for Apple Silicon (`arm64`) or Intel (`x64`), extract it, and open **Locket Recorder.app**. On Windows, run `recorder-locket-windows-x64-setup.exe`.
+1. Download **Locket Recorder** from [GitHub Releases](https://github.com/gyf2026/locket-memory/releases/latest). On macOS, choose the ZIP for Apple Silicon (`arm64`) or Intel (`x64`), extract it, and open **Locket Recorder.app**. On Windows, run `recorder-locket-windows-x64-setup.exe`.
 2. Check **Local server**. Select **Connect to local server** if it is running, or **Start and connect to local server** if it is installed but stopped. If no installation is detected, choose **Install server locally** and confirm the destination. The recorder downloads and verifies the official backend package, then starts it on `127.0.0.1:8765`.
 3. Open the console from the recorder to configure transcription, organization, or Agent connections. When Funnel is enabled, the recorder can pair automatically with the local server it installed. If a console password is set, sign in through the browser. To use the recorder, select **Start recording and uploading** and grant microphone access. Use **Check for updates** in the console to pick up newer backend-only releases.
 
@@ -111,7 +113,7 @@ In the material rules editor, customize **Project organization and consolidation
 
 **Windows and macOS recorder users** can [update the client and reinstall a managed local server](docs/REINSTALL-1.7.1.md). Back up any data you need before confirming deletion.
 
-From v1.7.13, the recorder checks the latest combined release manifest. Backend installation and online updates use a separate [backend version file](https://raw.githubusercontent.com/gyf2026/locket/updates/backend.json), with the release list as a fallback. Routine checks need no GitHub token or REST API quota.
+From v1.7.13, the recorder checks the latest combined release manifest. Backend installation and online updates use a separate [backend version file](https://raw.githubusercontent.com/gyf2026/locket-memory/updates/backend.json), with the release list as a fallback. Routine checks need no GitHub token or REST API quota.
 
 **Coming from v1.6.4? Skip the old console update and follow the [fresh installation instructions](docs/REINSTALL-1.7.0.md). You will need to configure Locket again.**
 
@@ -120,13 +122,13 @@ Use this route for a standalone server, a Linux desktop, or a command-line insta
 macOS or Linux:
 
 ```bash
-curl -LsSf https://raw.githubusercontent.com/gyf2026/locket/main/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket-memory/main/install.ps1 | iex"
 ```
 
 The installer sets up [uv](https://docs.astral.sh/uv/) (which brings Python 3.12), downloads Locket to `~/Locket` (no git required), installs dependencies and opens the console. On Windows the first install starts only the core in the background. You can close the terminal once startup completes. Use the console to select features, models, download mirrors and startup at login. Re-running upgrades Locket while keeping your data, config, and API keys. Set `LOCKET_HOME` to customize the install directory.
@@ -149,8 +151,8 @@ Requires [git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh     # install uv, then open a new terminal
-git clone https://github.com/gyf2026/locket.git
-cd locket/server
+git clone https://github.com/gyf2026/locket-memory.git
+cd locket-memory/server
 uv sync --locked --no-dev --inexact
 uv run --no-sync locket serve     # starts server and opens the admin console
 ```
@@ -161,8 +163,8 @@ Grant microphone permission to your terminal app if you enable the laptop mic.
 
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-git clone https://github.com/gyf2026/locket.git
-cd locket\server
+git clone https://github.com/gyf2026/locket-memory.git
+cd locket-memory\server
 uv sync --locked --no-dev --inexact
 uv run --no-sync locket serve
 ```
@@ -173,8 +175,8 @@ Allow "Private networks" if Windows Defender Firewall prompts for Python.
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
-git clone https://github.com/gyf2026/locket.git
-cd locket/server
+git clone https://github.com/gyf2026/locket-memory.git
+cd locket-memory/server
 uv sync --locked --no-dev --inexact
 uv run --no-sync locket serve
 ```
@@ -292,7 +294,7 @@ The default build installs core libraries. Set `LOCKET_EXTRAS="--extra sensevoic
 Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) (macOS, Windows) or Docker Engine (Linux), then run from the repository root:
 
 ```bash
-git clone https://github.com/gyf2026/locket.git && cd locket
+git clone https://github.com/gyf2026/locket-memory.git && cd locket-memory
 cp locket.env.example locket.env      # optional (Windows: copy locket.env.example locket.env)
 docker compose up -d --build
 docker compose exec locket locket token add me --scope owner

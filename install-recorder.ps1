@@ -1,6 +1,6 @@
 # Locket Recorder installer for Windows. Run again to upgrade; saved connection and queued audio are kept.
 #
-#   powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install-recorder.ps1 | iex"
+#   powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-recorder.ps1 | iex"
 #
 # Environment variables:
 #   LOCKET_MIRROR    optional GitHub download mirror prefix (e.g. https://gh-proxy.org)
@@ -13,7 +13,7 @@
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
-$Repo = "gyf2026/locket"
+$Repo = "gyf2026/locket-memory"
 $Asset = "recorder-locket-windows-x64-setup.exe"
 $AsarAsset = "recorder-locket-app.asar"
 $ManifestAsset = "recorder-locket-manifest.json"

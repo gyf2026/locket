@@ -90,7 +90,7 @@ def test_semver_mirror_and_sha256_helpers(tmp_path: Path) -> None:
     assert is_newer_version("1.0.0", "1.0.0") is False
     assert is_newer_version("0.9.9", "1.0.0") is False
 
-    raw = "https://github.com/gyf2026/locket/releases/download/v1.1.0/locket.tar.gz"
+    raw = "https://github.com/gyf2026/locket-memory/releases/download/v1.1.0/locket.tar.gz"
     assert apply_mirror(raw, "https://gh-proxy.com/") == f"https://gh-proxy.com/{raw}"
     assert apply_mirror(f"https://gh-proxy.com/{raw}", "https://gh-proxy.com") == f"https://gh-proxy.com/{raw}"
 
@@ -149,21 +149,21 @@ def test_check_and_apply_update_with_sha256_and_rollback(tmp_path: Path) -> None
         "tag_name": "v1.1.0",
         "draft": False,
         "prerelease": False,
-        "html_url": "https://github.com/gyf2026/locket/releases/tag/v1.1.0",
+        "html_url": "https://github.com/gyf2026/locket-memory/releases/tag/v1.1.0",
         "body": "## Changes\n- Better MCP sync",
         "published_at": "2026-12-08T04:00:00Z",
         "assets": [
             {
                 "name": "locket-v1.1.0.tar.gz",
-                "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.1.0/locket-v1.1.0.tar.gz",
+                "browser_download_url": "https://github.com/gyf2026/locket-memory/releases/download/v1.1.0/locket-v1.1.0.tar.gz",
             },
             {
                 "name": "locket-v1.1.0.zip",
-                "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.1.0/locket-v1.1.0.zip",
+                "browser_download_url": "https://github.com/gyf2026/locket-memory/releases/download/v1.1.0/locket-v1.1.0.zip",
             },
             {
                 "name": "SHA256SUMS.txt",
-                "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.1.0/SHA256SUMS.txt",
+                "browser_download_url": "https://github.com/gyf2026/locket-memory/releases/download/v1.1.0/SHA256SUMS.txt",
             },
         ],
     }
@@ -191,7 +191,7 @@ def test_check_and_apply_update_with_sha256_and_rollback(tmp_path: Path) -> None
     mgr = UpdateManager(
         repo_root=repo,
         current_version="1.0.0",
-        config_fn=lambda: UpdateConfig(check_enabled=True, repo="gyf2026/locket", mirror="https://gh-proxy.com"),
+        config_fn=lambda: UpdateConfig(check_enabled=True, repo="gyf2026/locket-memory", mirror="https://gh-proxy.com"),
         in_container_fn=lambda: False,
         backup_fn=lambda: backed_up.append("ok") or (tmp_path / "b.bak"),
         restart_fn=lambda mode="process": restarted.append(mode) or True,
@@ -208,8 +208,8 @@ def test_check_and_apply_update_with_sha256_and_rollback(tmp_path: Path) -> None
         mgr.apply_update_sync(
             target_version="1.1.0",
             asset_name="locket-v1.1.0.tar.gz",
-            asset_url="https://github.com/gyf2026/locket/releases/download/v1.1.0/locket-v1.1.0.tar.gz",
-            sums_url="https://github.com/gyf2026/locket/releases/download/v1.1.0/SHA256SUMS.txt",
+            asset_url="https://github.com/gyf2026/locket-memory/releases/download/v1.1.0/locket-v1.1.0.tar.gz",
+            sums_url="https://github.com/gyf2026/locket-memory/releases/download/v1.1.0/SHA256SUMS.txt",
             mirror="https://gh-proxy.com",
         )
     assert '__version__ = "1.0.0"' in (repo / "server" / "src" / "locket_server" / "__init__.py").read_text(encoding="utf-8")
@@ -219,8 +219,8 @@ def test_check_and_apply_update_with_sha256_and_rollback(tmp_path: Path) -> None
     ok = mgr.apply_update_sync(
         target_version="1.1.0",
         asset_name="locket-v1.1.0.tar.gz",
-        asset_url="https://github.com/gyf2026/locket/releases/download/v1.1.0/locket-v1.1.0.tar.gz",
-        sums_url="https://github.com/gyf2026/locket/releases/download/v1.1.0/SHA256SUMS.txt",
+        asset_url="https://github.com/gyf2026/locket-memory/releases/download/v1.1.0/locket-v1.1.0.tar.gz",
+        sums_url="https://github.com/gyf2026/locket-memory/releases/download/v1.1.0/SHA256SUMS.txt",
         mirror="https://gh-proxy.com",
     )
     assert ok is True
@@ -365,15 +365,15 @@ def test_incremental_diff_rules_hot_update_and_manifest_preview(
         "assets": [
             {
                 "name": "locket-v1.0.1.tar.gz",
-                "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.0.1/locket-v1.0.1.tar.gz",
+                "browser_download_url": "https://github.com/gyf2026/locket-memory/releases/download/v1.0.1/locket-v1.0.1.tar.gz",
             },
             {
                 "name": "locket-v1.0.1-manifest.json",
-                "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.0.1/locket-v1.0.1-manifest.json",
+                "browser_download_url": "https://github.com/gyf2026/locket-memory/releases/download/v1.0.1/locket-v1.0.1-manifest.json",
             },
             {
                 "name": "SHA256SUMS.txt",
-                "browser_download_url": "https://github.com/gyf2026/locket/releases/download/v1.0.1/SHA256SUMS.txt",
+                "browser_download_url": "https://github.com/gyf2026/locket-memory/releases/download/v1.0.1/SHA256SUMS.txt",
             },
         ],
     }
@@ -395,7 +395,7 @@ def test_incremental_diff_rules_hot_update_and_manifest_preview(
     mgr = UpdateManager(
         repo_root=repo,
         current_version="1.0.0",
-        config_fn=lambda: UpdateConfig(check_enabled=True, repo="gyf2026/locket", mirror=""),
+        config_fn=lambda: UpdateConfig(check_enabled=True, repo="gyf2026/locket-memory", mirror=""),
         in_container_fn=lambda: False,
         restart_fn=lambda mode="process": restarted.append(mode) or True,
         http_client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
@@ -442,8 +442,8 @@ def test_incremental_diff_rules_hot_update_and_manifest_preview(
 # ---- B-27：回滚快照、取消更新、断点续传 ----
 
 _ASSET = "locket-v1.1.0.tar.gz"
-_ASSET_URL = f"https://github.com/gyf2026/locket/releases/download/v1.1.0/{_ASSET}"
-_SUMS_URL = "https://github.com/gyf2026/locket/releases/download/v1.1.0/SHA256SUMS.txt"
+_ASSET_URL = f"https://github.com/gyf2026/locket-memory/releases/download/v1.1.0/{_ASSET}"
+_SUMS_URL = "https://github.com/gyf2026/locket-memory/releases/download/v1.1.0/SHA256SUMS.txt"
 
 
 @pytest.mark.parametrize("check_enabled", [True, False])
@@ -552,7 +552,7 @@ def _b27_manager(
     return UpdateManager(
         repo_root=repo,
         current_version="1.0.0",
-        config_fn=lambda: UpdateConfig(check_enabled=True, repo="gyf2026/locket", mirror=""),
+        config_fn=lambda: UpdateConfig(check_enabled=True, repo="gyf2026/locket-memory", mirror=""),
         in_container_fn=lambda: False,
         backup_fn=backup_fn,
         restart_fn=restart_fn,
@@ -1134,8 +1134,8 @@ def test_backend_index_survives_api_backoff(tmp_path, status, headers):
                         http_client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)))
     good = mgr.check_now(force=True)
     assert good["available"] and good["latest_version"] == "1.7.10"
-    assert calls == ["https://raw.githubusercontent.com/gyf2026/locket/updates/backend.json",
-                     "https://github.com/gyf2026/locket/releases/download/v1.7.10/locket-v1.7.10-manifest.json"]
+    assert calls == ["https://raw.githubusercontent.com/gyf2026/locket-memory/updates/backend.json",
+                     "https://github.com/gyf2026/locket-memory/releases/download/v1.7.10/locket-v1.7.10-manifest.json"]
     index["version"] = "1.7.11-beta"
     assert mgr.check_now(force=True)["check_error"]
     index.clear()

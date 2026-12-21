@@ -62,8 +62,8 @@ jobs:
         run: |
           test -s README.md && test -s README.zh-CN.md
           for file in README.md README.zh-CN.md; do
-            grep -Fq 'gyf2026/locket/main/install.sh | sh' "$file"
-            grep -Fq 'gyf2026/locket/main/install.ps1 | iex' "$file"
+            grep -Fq 'gyf2026/locket-memory/main/install.sh | sh' "$file"
+            grep -Fq 'gyf2026/locket-memory/main/install.ps1 | iex' "$file"
           done
 
   pytest:

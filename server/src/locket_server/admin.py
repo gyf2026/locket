@@ -3781,8 +3781,8 @@ class AdminService:
 
     def _call_rules_fetch(fn: Any, ucfg: Any) -> Any:
         mirror = getattr(ucfg, "mirror", "") or ""
-        repo = getattr(ucfg, "repo", "") or "gyf2026/locket"
-        if mirror or repo != "gyf2026/locket":
+        repo = getattr(ucfg, "repo", "") or "gyf2026/locket-memory"
+        if mirror or repo != "gyf2026/locket-memory":
             return fn(mirror=mirror, repo=repo)
         return fn()
 
