@@ -168,6 +168,7 @@ const CLIENT_KEY_ALIASES: Record<string, string> = {
   "deepseek-harness": "DeepSeek Harness",
   hermes: "Hermes",
   muse: "Muse",
+  today: "Today",
   openclaw: "OpenClaw",
   windsurf: "Windsurf",
   trae: "Trae",
@@ -183,7 +184,8 @@ export function clientLabel(id: string, t: TranslateFn): string {
   const localized: Record<string, string> = {
     "doubao-work": t("豆包工作台"),
     xiaodou: t("小豆"),
-    other: t("其他客户端"),
+    "skill-agent": t("其他仅支持 Skill 的 Agent"),
+    other: t("其他支持 MCP 的 Agent"),
     xiaozhi: t("ESP32 设备"),
   };
   return localized[key] ?? trimmed;

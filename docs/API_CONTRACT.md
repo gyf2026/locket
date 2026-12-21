@@ -357,6 +357,20 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 
 `POST /api/admin/desktop/shutdown` 仅接受本机回环请求与本机 Host，要求本人管理权限、`X-Locket-Admin: 1` 和 JSON 请求体 `{}`。容器和正在更新的服务拒绝关闭。返回 `{"stopping":true}` 表示已请求正常退出，调用方仍需确认服务停止监听。
 
+## 仅支持 Skill 的 Agent HTTP 兼容接口
+
+面向不支持 MCP 的客户端（如小豆），配套说明位于 [`skills/locket-http/SKILL.md`](../skills/locket-http/SKILL.md)。以下接口仅接受 `Authorization: Bearer <token>`（不接受控制台 Cookie 或本机免密），直接复用 MCP 工具注册表、权限与项目/敏感/结构化边界、`agent_access` 进度记录、`_locket_update` 与 `_locket_health`。
+
+| 接口 | 行为 |
+|---|---|
+| `GET /skills/{skill_name}/SKILL.md` | 返回托管的 Skill 文档（仅限 `locket-http`、`locket`、`locket-admin`；本地存在时直返 Markdown，否则重定向到仓库 Raw 地址）。 |
+| `GET /api/skill/tools` | 列出当前令牌在 `allowed_tools` 内的全部工具描述与 JSON Schema 参数。 |
+| `GET /api/skill/permissions?lang=zh&known_policy_version=` | 等价调用 `get_my_permissions`，同步更新连接与策略确认状态。 |
+| `POST /api/skill/tools/{tool_name}` | 以 JSON 对象请求体调用指定工具（无参工具允许空体或 `{}`）。 |
+| `POST /api/skill/call` | 单入口别名，请求体为 `{"tool": "<tool_name>", "arguments": {...}}`。 |
+
+错误映射：`401`（`token_required`/`token_invalid`）、`403`（`permission_denied`/`owner_only`/`consent_required`）、`404`（`tool_not_found`/`not_found`）、`409`（`conflict`/`version_conflict`）、`400`（`invalid_input`）。
+
 ## 远程管理 API
 
 [管理 Skill](../skills/locket-admin/SKILL.md) 使用本人已配置的 HTTPS 服务，以下路径相对 `/api/admin`。每次携带 `Authorization: Bearer <token>`，写操作另需 `X-Locket-Admin: 1` 和 JSON。显式凭据优先于控制台会话与本机免密。令牌失效返回 401，普通或项目受限接入返回 403。本人操作返回 `403 owner_only`，不能通过 `confirm=true` 代替本人登录。

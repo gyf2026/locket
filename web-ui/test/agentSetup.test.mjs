@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activationSteps, setupGuide, tokenSlot } from "../src/console/agentSetup.ts";
+import { activationSteps, firstSkillCallPrompt, setupGuide, tokenSlot } from "../src/console/agentSetup.ts";
 
 const token = "lk_test_private_345abc";
 const url = "https://example.invalid/mcp";
 const encoded = Buffer.from(token).toString("base64");
-for (const [client, kind] of [["codex","toml"], ["gemini-cli","json"], ["deepseek-harness","yaml"], ["hermes","yaml"], ["claude-desktop","json"], ["muse","json"], ["other","json"]]) {
+for (const [client, kind] of [["codex","toml"], ["gemini-cli","json"], ["deepseek-harness","yaml"], ["hermes","yaml"], ["claude-desktop","json"], ["muse","json"], ["today","json"], ["other","json"]]) {
   test(client + " defaults to separate credentials for both languages", () => {
     const res = { name:"demo", token, url, via:"public", client, setup:{
       [kind]: "client_" + kind + " Bearer " + token + " " + token,
@@ -49,3 +49,43 @@ test("local WorkBuddy manual JSON keeps the assigned endpoint and masks the cred
     assert(!JSON.stringify(guide).includes(token));
   }
 });
+
+for (const client of ["skill-agent", "xiaodou"]) {
+  test(client + " produces distinct Skill-only prompts with and without token", () => {
+    const apiBase = "https://example.invalid/api/skill";
+    const skillUrl = "https://example.invalid/skills/locket-http/SKILL.md";
+    const skillRepoUrl = "https://github.com/gyf2026/locket-memory/blob/main/skills/locket-http/SKILL.md";
+    const res = {
+      name: "demo-skill",
+      token,
+      url: apiBase,
+      via: "public",
+      client,
+      setup: { transport: "skill", api_base: apiBase, skill_url: skillUrl, skill_repo_url: skillRepoUrl, auth_header: "Bearer " + token },
+      prompt: { zh: token, en: token },
+    };
+    for (const lang of ["zh", "en"]) {
+      const safe = setupGuide(res, lang, client, false);
+      const full = setupGuide(res, lang, client, true);
+      assert.equal(safe.isSkill, true);
+      assert.equal(full.isSkill, true);
+      assert(!JSON.stringify(safe).includes(token));
+      assert(!JSON.stringify(safe).includes(encoded));
+      assert.notEqual(safe.prompt, full.prompt);
+      assert(safe.prompt.includes(skillUrl) && safe.prompt.includes(skillRepoUrl) && safe.prompt.includes(apiBase));
+      assert(full.prompt.includes(skillUrl) && full.prompt.includes(skillRepoUrl) && full.prompt.includes(apiBase));
+      assert(safe.prompt.includes(tokenSlot) && !full.prompt.includes(tokenSlot));
+      assert(full.prompt.includes("Bearer " + token) && !full.sync.includes(token));
+      for (const field of ["get_my_permissions", "known_policy_version", "ack_sync_status", "_locket_update"]) {
+        assert(safe.prompt.includes(field));
+        assert(full.prompt.includes(field));
+      }
+      assert.match(safe.prompt, lang === "zh" ? /不包含访问令牌|安全输入/ : /omits the access token|secure input/);
+      assert.match(full.prompt, lang === "zh" ? /无需再向我索要令牌/ : /do NOT ask me for the token/);
+    }
+    assert.match(activationSteps(client, "zh").join(" "), /Skill/);
+    assert.match(activationSteps(client, "en").join(" "), /Skill/);
+    assert.match(firstSkillCallPrompt("demo-skill", "zh", apiBase), /POST https:\/\/example\.invalid\/api\/skill\/tools\/get_my_permissions/);
+    assert.match(firstSkillCallPrompt("demo-skill", "en", apiBase), /known_policy_version/);
+  });
+}

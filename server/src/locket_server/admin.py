@@ -65,10 +65,13 @@ from .connect import (
     LOCAL_CLIENTS,
     ONLINE_CLIENT_META,
     ONLINE_CLIENTS,
+    base_url,
     client_setups,
     client_supports,
     connection_prompt,
+    is_skill_only_client,
     mcp_url,
+    skill_api_url,
 )
 from .asr_models import (
     CATALOG,
@@ -1532,6 +1535,9 @@ class AdminService:
                 ok, why = client_supports(client, o["url"])
                 if not ok:
                     o.update(available=False, reason=why)
+            if o["available"] and is_skill_only_client(client):
+                o["url"] = skill_api_url(o["url"])
+                o["stdio"] = False
         return {"options": options, "default": "local"}
 
     def _option(self, p: Principal, client: str, via: str) -> dict[str, Any]:
@@ -1604,7 +1610,10 @@ class AdminService:
         local_opt = next((opt for opt in opts if opt.get("via") == "local" and opt.get("url")), None)
         if local_opt:
             return str(local_opt["url"]), bool(local_opt.get("stdio"))
-        return mcp_url(f"http://127.0.0.1:{self.rt.cfg.server.port}"), False
+        fallback_url = mcp_url(f"http://127.0.0.1:{self.rt.cfg.server.port}")
+        if is_skill_only_client(safe_client):
+            fallback_url = skill_api_url(fallback_url)
+        return fallback_url, False
 
     def get_global_instructions(self, p: Principal) -> dict[str, Any]:
         self._admin(p)
@@ -1633,11 +1642,21 @@ class AdminService:
         url: str,
         stdio: bool = False,
         name: str | None = None,
+        client: str | None = None,
     ) -> tuple[dict[str, str], dict[str, str]]:
         global_inst = self.store.get_global_instructions()
         gz = (global_inst.get("zh") or "").strip()
         ge = (global_inst.get("en") or "").strip()
-        generated = connection_prompt(scopes, sync_config, url=url, name=name, server_dir=SERVER_DIR if stdio else None)
+        repo = (getattr(self.rt.cfg.updates, "repo", "") or "").strip() or "gyf2026/locket-memory"
+        generated = connection_prompt(
+            scopes,
+            sync_config,
+            url=url,
+            name=name,
+            server_dir=SERVER_DIR if stdio and not is_skill_only_client(client) else None,
+            client=client,
+            repo=repo,
+        )
         if gz:
             generated["zh"] += f"\n\n【全局规则】\n{gz}"
         if ge:
@@ -1705,16 +1724,20 @@ class AdminService:
         sync_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         sorted_scopes = sorted(scopes)
-        clients = client_setups(token, opt["url"], SERVER_DIR, stdio=opt["stdio"], name=name)
+        repo = (getattr(self.rt.cfg.updates, "repo", "") or "").strip() or "gyf2026/locket-memory"
+        http_endpoint = mcp_url(base_url(opt["url"]))
+        clients = client_setups(token, http_endpoint, SERVER_DIR, stdio=opt["stdio"], name=name, repo=repo)
         notes = [opt["warning"]] if opt.get("warning") else []
         stored_sync = sync_config if sync_config is not None else self.store.get_sync_config(name)
         sync = self._connection_sync_status(stored_sync, sorted_scopes)
-        generated, effective = self._build_prompts(sorted_scopes, sync, url=opt["url"], stdio=bool(opt.get("stdio")), name=name)
+        generated, effective = self._build_prompts(
+            sorted_scopes, sync, url=opt["url"], stdio=bool(opt.get("stdio")), name=name, client=client,
+        )
         return {
             "name": name, "token": token, "client": client, "via": via, "url": opt["url"], "scopes": sorted_scopes,
             "setup": clients[client], "clients": clients, "generated_prompt": generated, "prompt": effective,
             "sync_config": sync, "notes": notes,
-            "mcp_stdio": clients["other"].get("stdio"), "mcp_http": opt["url"],
+            "mcp_stdio": clients["other"].get("stdio"), "mcp_http": http_endpoint,
         }  # fmt: skip
 
     @staticmethod
@@ -1763,7 +1786,7 @@ class AdminService:
         info = self._mine(p, name)
         sync = self._connection_sync_status(self.store.get_sync_config(info.name), info.scopes)
         url, stdio = self._resolve_mcp_target(p, info.client, info.via)
-        generated, effective = self._build_prompts(info.scopes, sync, url=url, stdio=stdio, name=info.name)
+        generated, effective = self._build_prompts(info.scopes, sync, url=url, stdio=stdio, name=info.name, client=info.client)
         return {
             "name": info.name,
             "verification": verification(self.store, info.name),
@@ -1896,7 +1919,9 @@ class AdminService:
         if grant_version is not None:
             return {"ok": True, "name": target_name, "scopes": sorted(effective_scopes),
                     "sync_policy": {k: sync.get(k) for k in item["sync_policy"]}, "scopes_expanded": scopes_expanded}
-        generated, effective = self._build_prompts(effective_scopes, sync, url=url, stdio=stdio, name=target_name)
+        generated, effective = self._build_prompts(
+            effective_scopes, sync, url=url, stdio=stdio, name=target_name, client=info.client,
+        )
         return {
             "ok": True,
             "name": target_name,
@@ -1929,7 +1954,7 @@ class AdminService:
         policy_args = _parse_sync_policy(sync_policy)
         fake_sync = {**self.store._default_sync_config("preview"), **policy_args}
         url, stdio = self._resolve_mcp_target(p, client, via)
-        generated, _ = self._build_prompts(scopes, fake_sync, url=url, stdio=stdio, name=name)
+        generated, _ = self._build_prompts(scopes, fake_sync, url=url, stdio=stdio, name=name, client=client)
         return generated
 
     @_serialize_connection_changes

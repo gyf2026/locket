@@ -4,6 +4,19 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.62] - 2026-12-22
+
+- Moved the **Copy setup prompt** (+ language toggle) and **Copy token separately / Show token** controls directly below **Include token** across all Agent setup guides.
+- Reclassified cloud Agent setup options into **Muse** (`muse`, MCP), **Today** (`today`, MCP), **Other MCP-capable agent** (`other`, MCP), and **Other Skill-only agent** (`skill-agent`, Skill) while keeping legacy `xiaodou` (routed to Skill-only) and `doubao-work` (MCP) compatible.
+- Added `skills/locket-http/SKILL.md` and `GET /skills/{skill_name}/SKILL.md` serving, with distinct ZH/EN Skill setup prompts for token-omitted vs. token-included flows (including instance & repository Skill URLs, risk confirmation/warning, and step-by-step operations).
+- Added the stateless HTTPS+JSON Skill compatibility API (`/api/skill/tools`, `/api/skill/permissions`, `/api/skill/tools/{tool_name}`, `/api/skill/call`) reusing the MCP tool registry, Bearer-only auth, permissions, audit logging, `_locket_update`, and `_locket_health` without interfering with `/mcp`.
+- Backend and bundled console release. Desktop recorder stays at 1.7.59.
+
+## [1.7.61] - 2026-12-22
+
+- Split simultaneous multi-device recordings into separate scene cards with accurate per-device source attribution.
+- Added `LLMTaskQueue` (up to 3 concurrent LLM jobs, FIFO queuing, cooperative pause/resume/cancel) with live queue management in **Organize progress**.
+
 ## [1.7.60] - 2026-12-21
 
 - **Breaking change**. Removed stock Xiaozhi activation codes, WebSocket conversations and device playback. The Locket ESP32 recorder still supports HTTP uploads. The flashing guide now includes an agent prompt and board-specific source examples.

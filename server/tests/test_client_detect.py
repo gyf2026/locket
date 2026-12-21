@@ -434,6 +434,8 @@ def test_rest_detect_local_and_apply_local(rt: Runtime, isolated_env: Path, monk
     body = det.json()
     assert body["supported"] is True
     assert [o["client"] for o in body["online_clients"]] == list(ONLINE_CLIENTS)
+    transports = {o["client"]: o["transport"] for o in body["online_clients"]}
+    assert transports == {"muse": "mcp", "today": "mcp", "other": "mcp", "skill-agent": "skill"}
     by_id = _by_client(body["local_clients"])
     assert by_id["cursor"]["detected"] is True
     assert by_id["cursor"]["already_configured"] is False

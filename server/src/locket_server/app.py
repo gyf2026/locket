@@ -33,6 +33,7 @@ from .input_worker import database
 from .llm import ChatClient, build_chat_client
 from .llm_queue import LLMTaskQueue, TaskCancelled
 from .mcp_server import build_mcp, http_routes
+from .skill_api import skill_router
 from .narration import Narration
 from .plugins import BackgroundJob, PluginRegistry, default_registry, release_component
 from .service import MemoryService
@@ -833,6 +834,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     app.include_router(web_router(lambda: rt.cfg.updates))
     app.mount("/web", web_static(), name="web")
     app.include_router(dashboard_router(rt.store, rt.service, rt.status))
+    app.include_router(skill_router(mcp, rt.service, rt.store.verify_token))
     app.router.routes.extend(mcp_routes)
     return app
 

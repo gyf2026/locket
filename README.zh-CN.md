@@ -48,7 +48,7 @@
 | **音频输入源** | 电脑麦克风（`sources.mic.auto_start` 默认关闭，按需开启）、手机浏览器（HTTPS 二维码扫码录音）、通用录音 HTTP 上传、ESP32-S3 方盒固件、自定义 PCM WebSocket（`/ws/audio`）、离线音频文件导入；支持多端并发收音、**分输入源单独暂停**与**重叠语音自动去重合并**（`heard_by`） |
 | **语音识别与声纹** | 转写场景自动准备本地 ASR 和声纹处理。支持 **SenseVoiceSmall-int8**（中/粤/英/日/韩自动识别）、**Faster Whisper** 及可选本地模型（**Paraformer**、**FunASR Nano**、**FireRedASR**），也支持用户明确确认后的云端 ASR；接入多人切分（`pyannote-segmentation-3.0`）与本地 **CAM++** 声纹（另可选 **ERes2NetV2** / **WeSpeaker ResNet34-LM**），支持通用样本与设备专用样本 |
 | **模型与检索** | 支持本地或云端兼容模型，按任务指定端点（`ask`、`summary`、`organize`、`dimensions`、`insights`）及可选备用模型。关键词检索可独立使用，语义检索可用推荐编码器或兼容的本地 ONNX 目录。 |
-| **MCP 客户端适配** | 内置一键接入向导：**Kiro、Claude Code、Cursor、VS Code、Codex、Antigravity、WorkBuddy、豆包工作台、小豆（Xiaodou）、Muse、OpenClaw、DeepSeek Harness、Hermes、Windsurf、Trae、Gemini CLI、Cherry Studio**，以及**通用 Streamable HTTP / stdio** 标准配置说明 |
+| **Agent 客户端适配** | 内置一键接入向导：**Kiro、Claude Code、Cursor、VS Code、Codex、Antigravity、WorkBuddy、OpenClaw、DeepSeek Harness、Hermes、Windsurf、Trae、Gemini CLI、Cherry Studio**；云端分类支持 **Muse、Today、其他支持 MCP 的 Agent**，以及面向小豆等客户端的 **其他仅支持 Skill 的 Agent**（配套 `skills/locket-http/SKILL.md` 与 `/api/skill/*` HTTPS+JSON 接口） |
 | **跨客户端同步与治理** | 5 类信息读写细粒度权限 + `delete:own` / `admin` + `delete:any`；项目指纹归一、严禁未来时间的事件时间重放；服务端入库前密钥/源码片段自动脱敏；控制台下发**全局规则 / 单 Agent 提示词 / 同步策略**并通过 `_locket_update` 自动发现；**按需读取**，具有 `sync:initial` 或 `admin` 的接入支持首次基线同步 |
 
 ## 核心特色
@@ -272,7 +272,7 @@ uv run --no-sync locket serve
 在管理后台 **「功能设置 → Agent 接入管理」** 页选择客户端并点击「创建并接入」，Locket 会自动生成独立令牌、客户端专属配置与对应权限的推荐提示词：
 
 - **深链 / 命令一键安装**：Kiro、Cursor、VS Code 提供一键打开链接与 JSON 配置；Claude Code、Codex、Gemini CLI 提供终端安装命令。
-- **桌面与国内常见 Agent 客户端**：提供配置文件路径与导入方式，例如 **WorkBuddy** 写入 `~/.workbuddy/mcp.json`（`mcpServers` + `type: streamableHttp`）、**OpenClaw** 写入 `mcp.servers`（`transport: streamable-http`）、**DeepSeek Harness** 追加到活动 profile 的 `cordis.patch.yml` 顶层数组（`- insert: [{ id, name: "@deepseek-ai/dsh-mcp-client", config: { serverName, transport: "streamable-http", url, headers } }]`），另含 Antigravity、豆包工作台、小豆（Xiaodou）、Muse、Hermes、Windsurf、Trae、Cherry Studio 等。
+- **桌面与云端 Agent 客户端**：提供配置文件路径与导入方式，例如 **WorkBuddy** 写入 `~/.workbuddy/mcp.json`（`mcpServers` + `type: streamableHttp`）、**OpenClaw** 写入 `mcp.servers`（`transport: streamable-http`）、**DeepSeek Harness** 追加到活动 profile 的 `cordis.patch.yml` 顶层数组（`- insert: [{ id, name: "@deepseek-ai/dsh-mcp-client", config: { serverName, transport: "streamable-http", url, headers } }]`），另含 Antigravity、Muse、Today、Hermes、Windsurf、Trae、Cherry Studio 等；不支持 MCP、仅支持 Skill 的云端 Agent（如小豆）可使用 [`skills/locket-http/SKILL.md`](skills/locket-http/SKILL.md) 配合无状态 `/api/skill/*` HTTPS+JSON 接口接入（兼容旧版 `xiaodou` / `doubao-work` 令牌）。
 - **本机配置路径**。控制台显示实际写入的文件。Windows 上 Claude Desktop 优先使用已初始化的 MSIX 配置目录。TRAE 使用所安装版本的用户级配置，存在多个版本时从目标客户端打开配置后导入。VS Code 支持编辑器管理的配置，也可识别 `COPILOT_HOME` 或已有的 Copilot 用户配置。
 - **通用配置**：无论你使用什么 Agent 或自研框架，只要支持 **Streamable HTTP**（`http://127.0.0.1:8765/mcp` 或局域网 / Tailscale / 公网地址，带 `Authorization: Bearer <令牌>`）或 **stdio**（`uv run --no-sync --directory <server目录> locket mcp`，环境变量 `LOCKET_TOKEN=<令牌>`），均可直接按照向导提供的通用模板接入。
 
@@ -372,6 +372,7 @@ docker compose exec locket locket token add 我 --scope owner
 - `desktop/` 可选 Electron 桌面录音客户端（macOS / Windows）
 - `firmware/` ESP32-S3 录音固件构建与刷机说明
 - `skills/locket/` 面向普通 MCP 客户端的便携 Agent Skill
+- `skills/locket-http/` 面向仅支持 Skill 的客户端（如小豆）的 HTTPS+JSON Skill
 - `skills/locket-admin/` 面向远程 HTTPS 管理 Agent 的 Skill
 - `docs/` 架构、隐私、接口契约、能力说明与 Agent 自动部署指引（`AGENT_DEPLOY.zh-CN.md`、`AGENT_DEPLOY.md`）
 - `.kiro/` 工程规范与校验钩子

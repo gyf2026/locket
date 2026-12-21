@@ -25,6 +25,7 @@ import { useConfirm } from "../components/ConfirmDialog";
 import { CopyBox } from "../components/CopyBox";
 import { EmptyState } from "../components/EmptyState";
 import { AgentSetupGuide, LocalManualSetup } from "./AgentSetupGuide";
+import { isSkillOnlyClient } from "./agentSetup";
 import { McpGuidance } from "./McpGuidance";
 import { AgentAccess } from "./AgentAccess";
 import { useConsole } from "./ConsoleContext";
@@ -78,9 +79,9 @@ const CLIENT_IDS = [
   "workbuddy",
   "deepseek-harness",
   "hermes",
-  "doubao-work",
-  "xiaodou",
   "muse",
+  "today",
+  "skill-agent",
   "openclaw",
   "windsurf",
   "trae",
@@ -102,6 +103,8 @@ const DEFAULT_NAMES: Record<string, string> = {
   "doubao-work": "doubao-work",
   xiaodou: "xiaodou",
   muse: "muse",
+  today: "today",
+  "skill-agent": "skill-agent",
   openclaw: "openclaw",
   windsurf: "windsurf",
   trae: "trae",
@@ -110,7 +113,7 @@ const DEFAULT_NAMES: Record<string, string> = {
   other: "agent",
 };
 
-const ONLINE_QUICK_CLIENTS: string[] = ["muse", "xiaodou", "doubao-work", "other"];
+const ONLINE_QUICK_CLIENTS: string[] = ["muse", "today", "other", "skill-agent"];
 
 const REMOTE_QUICK_CLIENTS = [
   "workbuddy",
@@ -936,6 +939,9 @@ export function AgentsView({ live }: AgentsViewProps) {
       {preferredViaMode !== "auto" && (
         <label className="block text-sm">{t("客户端")}
           <select className="lk-input w-full" value={client} onChange={e => handleClientChange(e.target.value)}>
+            {!(CLIENT_IDS as readonly string[]).includes(client) && (
+              <option value={client}>{clientLabel(client, t)}</option>
+            )}
             {CLIENT_IDS.map(id => <option key={id} value={id}>{clientLabel(id, t)}</option>)}
           </select>
         </label>
@@ -1788,15 +1794,24 @@ export function AgentsView({ live }: AgentsViewProps) {
         <Card title={label("选择要接入的客户端", "Choose a client")}
           subtitle={agentLocation === "remote"
             ? label("按客户端生成配置提示词。手动安装时可展开配置文件或命令。", "Get a client-specific prompt, with files and commands for manual setup.")
-            : label("云端 Agent 需要可从公网访问的 HTTPS 地址。", "Cloud agents require a publicly reachable HTTPS URL.")}>
-          <div className="grid grid-cols-2 gap-2 lg:grid-cols-3">
+            : label("云端 Agent 需要可从公网访问的 HTTPS 地址。小豆等不支持 MCP 的客户端请选择「其他仅支持 Skill 的 Agent」。", "Cloud agents require a publicly reachable HTTPS URL. For Skill-only clients such as Xiaodou, choose “Other Skill-only agent”.")}>
+          <div className={agentLocation === "online" ? "grid grid-cols-1 gap-2 sm:grid-cols-2" : "grid grid-cols-2 gap-2 lg:grid-cols-3"}>
             {(agentLocation === "remote" ? REMOTE_QUICK_CLIENTS
               : detectLocal?.online_clients?.length ? detectLocal.online_clients.map(item => item.client)
-              : ONLINE_QUICK_CLIENTS).map(cid => (
-              <Button key={cid} className="justify-start" onClick={() => openCreateModal(cid, agentLocation)}>
-                <span className="min-w-0 break-words whitespace-normal text-left">{clientLabel(cid, t)}</span>
-              </Button>
-            ))}
+              : ONLINE_QUICK_CLIENTS).map(cid => {
+              const meta = agentLocation === "online"
+                ? detectLocal?.online_clients?.find(item => item.client === cid)
+                : undefined;
+              const isSkill = agentLocation === "online" && (meta?.transport === "skill" || isSkillOnlyClient(cid));
+              return (
+                <Button key={cid} className="justify-between gap-2" onClick={() => openCreateModal(cid, agentLocation)}>
+                  <span className="min-w-0 break-words whitespace-normal text-left">{clientLabel(cid, t)}</span>
+                  {agentLocation === "online" && (
+                    <Badge tone={isSkill ? "accent" : "cloud"}>{isSkill ? "Skill" : "MCP"}</Badge>
+                  )}
+                </Button>
+              );
+            })}
           </div>
         </Card>
       )}
@@ -2118,7 +2133,7 @@ export function AgentsView({ live }: AgentsViewProps) {
               </div>
             </details>
           </>}
-          {(firstCall?.connection || firstCallToken?.via === "local") && <LocalManualSetup
+          {(firstCall?.connection || firstCallToken?.via === "local") && !isSkillOnlyClient(firstCallToken?.client) && <LocalManualSetup
             key={firstCallName}
             connection={firstCall?.connection}
             copyToken={() => void handleCopyToken(firstCallName, false)}

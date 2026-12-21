@@ -13,13 +13,19 @@ import yaml
 
 from locket_server.connect import (
     CLIENTS,
+    LEGACY_CLIENTS,
     LOCAL_CLIENTS,
     ONLINE_CLIENTS,
     READ_TOOLS,
+    SKILL_ONLY_CLIENTS,
     agent_prompt,
     client_setups,
     client_supports,
+    connection_prompt,
     mcp_url,
+    skill_api_url,
+    skill_doc_url,
+    skill_repo_url,
     token_env_name,
 )
 from locket_server.permissions import allowed_mcp_tools
@@ -52,6 +58,8 @@ def test_every_client_has_a_setup() -> None:
         "doubao-work",
         "xiaodou",
         "muse",
+        "today",
+        "skill-agent",
         "openclaw",
         "windsurf",
         "trae",
@@ -63,19 +71,35 @@ def test_every_client_has_a_setup() -> None:
     }
     all_setups = setups()
     assert set(all_setups) == set(CLIENTS) == expected
-    assert ONLINE_CLIENTS == ("muse", "xiaodou", "doubao-work", "other")
+    assert ONLINE_CLIENTS == ("muse", "today", "other", "skill-agent")
+    assert LEGACY_CLIENTS == ("xiaodou", "doubao-work")
+    assert SKILL_ONLY_CLIENTS == frozenset({"skill-agent", "xiaodou"})
     assert set(LOCAL_CLIENTS).isdisjoint(set(ONLINE_CLIENTS))
-    assert set(LOCAL_CLIENTS) | set(ONLINE_CLIENTS) == set(CLIENTS)
+    assert set(LOCAL_CLIENTS).isdisjoint(set(LEGACY_CLIENTS))
+    assert set(LOCAL_CLIENTS) | set(ONLINE_CLIENTS) | set(LEGACY_CLIENTS) == set(CLIENTS)
     assert json.loads(all_setups["antigravity"]["json"]) == {
         "mcpServers": {"locket": {"serverUrl": URL, "headers": {"Authorization": f"Bearer {TOKEN}"}}}
     }
     assert "~/.gemini/config/mcp_config.json" in all_setups["antigravity"]["path"]
-    for cid in ("workbuddy", "doubao-work", "xiaodou", "muse"):
+    for cid in ("workbuddy", "doubao-work", "muse", "today"):
         kind = "streamableHttp" if cid == "workbuddy" else "http"
         assert json.loads(all_setups[cid]["json"]) == {"mcpServers": {"locket": {"type": kind, **http_entry()}}}
         assert all_setups[cid]["auth_header"] == f"Bearer {TOKEN}"
         assert "stdio" in all_setups[cid] and "stdio_command" in all_setups[cid] and "stdio_env" in all_setups[cid]
+    for cid in ("skill-agent", "xiaodou"):
+        entry = all_setups[cid]
+        assert entry["transport"] == "skill"
+        assert entry["api_base"] == skill_api_url(URL)
+        assert entry["skill_url"] == skill_doc_url(URL)
+        assert entry["skill_repo_url"] == skill_repo_url()
+        assert entry["auth_header"] == f"Bearer {TOKEN}"
+        assert "json" not in entry and "stdio" not in entry
     assert mcp_url("http://127.0.0.1:8765") == URL and mcp_url("https://x.ts.net/") == "https://x.ts.net/mcp"
+    skill_conn = connection_prompt(["work:read"], None, url=skill_api_url(REMOTE), name="xd", client="skill-agent")
+    assert skill_doc_url(REMOTE) in skill_conn["zh"] and skill_api_url(REMOTE) in skill_conn["zh"]
+    assert "get_my_permissions" in skill_conn["zh"] and "known_policy_version" in skill_conn["en"]
+    skill_runtime = agent_prompt(["work:write"], transport="skill")
+    assert "skills/locket-http" in skill_runtime["zh"] and "skills/locket-http" in skill_runtime["en"]
 
 
 def test_kiro_link_and_json() -> None:

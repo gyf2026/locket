@@ -611,6 +611,11 @@ export interface ConnectionOptionsResponse {
 }
 
 export interface ConnectionSetupBlock {
+  transport?: "mcp" | "skill" | string;
+  api_base?: string;
+  skill_url?: string;
+  skill_repo_url?: string;
+  skill_path?: string;
   link?: string;
   path?: string;
   json?: string;
@@ -645,6 +650,7 @@ export interface OnlineClientMeta {
   client: string;
   id?: string;
   label?: string;
+  transport?: "mcp" | "skill" | string;
   description?: string;
 }
 

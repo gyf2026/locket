@@ -11,7 +11,14 @@ import { useI18n } from "../i18n";
 import { apiGet } from "../lib/api";
 import { copyText } from "../lib/copyText";
 import type { ConnectionOptionsResponse, ConnectionResult } from "../lib/types";
-import { activationSteps, firstMcpCallPrompt, setupGuide, tokenSlot } from "./agentSetup";
+import {
+  activationSteps,
+  firstMcpCallPrompt,
+  firstSkillCallPrompt,
+  isSkillOnlyClient,
+  setupGuide,
+  tokenSlot,
+} from "./agentSetup";
 import { clientLabel } from "./consoleHelpers";
 
 function useText() {
@@ -61,7 +68,7 @@ function ConnectionProgress({ name }: { name: string }) {
   const state = offline ? l("暂时无法读取接入进度", "Cannot refresh progress")
     : !progress ? l("检查接入进度…", "Checking progress…")
     : !progress.active ? l("请检查接入授权", "Check access")
-    : !progress.connected ? l("等待 Agent 首次调用", "Waiting for the first MCP call")
+    : !progress.connected ? l("等待 Agent 首次调用", "Waiting for the first call")
     : !progress.policy_confirmed ? l("已连接，等待 Agent 确认权限和同步规则", "Connected. Waiting for policy confirmation")
     : progress.pending_read ? l("权限已确认，等待首次读取回执", "Policy confirmed. Waiting for the initial read receipt")
     : progress.pending_write ? l(`等待最近 ${progress.history_days} 天的历史补报回执`, `Waiting for the ${progress.history_days}-day backfill receipt`)
@@ -94,6 +101,21 @@ function CopyAction({ text, label }: { text: string; label: string }) {
 function McpFields({ url, token }: { url: string; token: string }) {
   return <div className="space-y-2">
     <CopyBox label="Streamable HTTP · locket" text={url} />
+    <CopyBox label="Authorization" text={"Bearer " + token} />
+  </div>;
+}
+
+function SkillFields({ skillUrl, skillRepoUrl, apiBase, token }: {
+  skillUrl: string;
+  skillRepoUrl: string;
+  apiBase: string;
+  token: string;
+}) {
+  const l = useText();
+  return <div className="space-y-2">
+    {skillUrl && <CopyBox label={l("Skill 地址（实例直链）", "Skill URL (direct)")} text={skillUrl} />}
+    {skillRepoUrl && <CopyBox label={l("Skill 地址（仓库）", "Skill URL (repository)")} text={skillRepoUrl} />}
+    {apiBase && <CopyBox label="Skill HTTP API" text={apiBase} />}
     <CopyBox label="Authorization" text={"Bearer " + token} />
   </div>;
 }
@@ -146,20 +168,32 @@ export function AgentSetupGuide({ name, result, clientId }: { name: string; resu
   const confirm = useConfirm();
   const client = result ? clientLabel(result.client, t) : "";
   const guide = result && setupGuide(result, language, client, include);
-  const sync = firstMcpCallPrompt(name, language);
+  const skillOnly = Boolean(guide?.isSkill || isSkillOnlyClient(result?.client ?? clientId));
+  const sync = guide?.sync ?? (skillOnly ? firstSkillCallPrompt(name, language) : firstMcpCallPrompt(name, language));
   const warning = l("完整令牌会出现在提示词和配置中，可能留存在聊天记录。持有者可使用此接入的全部权限。请仅交给可信 Agent。", "The full token will be in the prompt and configuration, and may remain in chat history. Anyone with it can exercise this connection’s permissions. Share only with a trusted agent.");
-  const fields = result && <McpFields url={result.url} token={include ? result.token : tokenSlot} />;
+  const fields = result && (guide?.isSkill
+    ? <SkillFields
+        skillUrl={guide.skillUrl}
+        skillRepoUrl={guide.skillRepoUrl}
+        apiBase={guide.apiBase}
+        token={include ? result.token : tokenSlot}
+      />
+    : <McpFields url={result.url} token={include ? result.token : tokenSlot} />);
   const showFields = guide?.fields || result?.via === "local";
   const prompt = guide?.prompt ?? sync;
   const directLink = result?.setup.link;
   return <div className="space-y-4">
     <ConnectionProgress name={name} />
     {result?.notes?.map(note => <Banner key={note} tone="warn">{tb(note)}</Banner>)}
-    {result && <p className="text-sm">{guide?.fields
+    {result && <p className="text-sm">{skillOnly
+      ? l("当前客户端仅支持 Skill（不支持 MCP）。请发送下方配置提示词给 Agent，并在提示词中提供或让其安全获取下方 Skill 地址与令牌。", "This client supports Skill only (not MCP). Send the setup prompt below so the agent can read the Skill URL and connect with your token.")
+      : guide?.fields
       ? l("在客户端添加 MCP 服务，填入下方地址和认证信息。若 Agent 支持自行配置，也可直接发送配置提示词。", "Add an MCP server with the address and credentials below. If the agent can configure itself, send the setup prompt directly.")
       : l(`在目标电脑上将提示词发给 ${client}。如果它不能修改设置，请展开手动配置。`, `Send the prompt to ${client} on the target computer. If it cannot edit settings, open manual setup.`)}</p>}
     <section className="space-y-2 text-sm leading-relaxed">
-      <h3 className="font-medium">{l("配置保存后，在客户端启用 locket", "After saving, enable locket in the client")}</h3>
+      <h3 className="font-medium">{skillOnly
+        ? l("导入 Skill 并完成首次同步", "Import the Skill and run initial sync")
+        : l("配置保存后，在客户端启用 locket", "After saving, enable locket in the client")}</h3>
       <ol className="list-decimal space-y-1 pl-5">
         {activationSteps(result?.client ?? clientId, lang).map(step => <li key={step}>{step}</li>)}
         <li>{result
@@ -174,7 +208,6 @@ export function AgentSetupGuide({ name, result, clientId }: { name: string; resu
           confirmLabel: l("确认包含", "Include token"), danger: true })) setInclude(true);
       }} />}
     {include && <Banner tone="warn">{warning}</Banner>}
-    {showFields && fields}
     <div className="flex flex-wrap items-center gap-2">
       <CopyAction key={language + String(include)} text={prompt} label={result ? l("复制配置提示词", "Copy setup prompt") : l("复制首次同步指令", "Copy initial sync instructions")} />
       <Button size="sm" variant="ghost" onClick={() => setLanguage(language === "zh" ? "en" : "zh")}>
@@ -182,17 +215,20 @@ export function AgentSetupGuide({ name, result, clientId }: { name: string; resu
       </Button>
     </div>
     {result && !include && <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] p-3">
-      <p className="text-xs">{l("提示词不含令牌。请在目标客户端的安全输入框填写，或在本机将 <LOCKET_TOKEN> 替换为令牌。", "The prompt has no token. Use the client's secret input or replace <LOCKET_TOKEN> locally.")}</p>
+      <p className="text-xs">{skillOnly
+        ? l("提示词不含令牌。请引导 Agent 使用安全输入/密钥存储获取下方令牌，或将 <LOCKET_TOKEN> 替换为令牌。", "The prompt has no token. Have the agent obtain it via secure input/secret storage or replace <LOCKET_TOKEN> locally.")
+        : l("提示词不含令牌。请在目标客户端的安全输入框填写，或在本机将 <LOCKET_TOKEN> 替换为令牌。", "The prompt has no token. Use the client's secret input or replace <LOCKET_TOKEN> locally.")}</p>
       <CopyAction text={result.token} label={l("单独复制令牌", "Copy token separately")} />
       <details><summary className="cursor-pointer text-xs">{t("显示令牌")}</summary>
         <code className="break-all text-xs">{result.token}</code>
       </details>
     </div>}
+    {showFields && fields}
     <details className="lk-details">
       <summary>{l("查看提示词", "Preview prompt")}</summary>
       <pre className="whitespace-pre-wrap break-all text-xs leading-relaxed">{prompt}</pre>
     </details>
-    {result && guide && <>
+    {result && guide && !guide.isSkill && <>
       <details className="lk-details">
         <summary>{l("手动配置与其他接入方式", "Manual setup and alternatives")}</summary>
         <div className="space-y-3">
@@ -209,10 +245,10 @@ export function AgentSetupGuide({ name, result, clientId }: { name: string; resu
             <a className="text-sm underline" href={directLink}>{t("添加到 {0}", client)}</a>}
         </div>
       </details>
-      <details className="lk-details">
-        <summary>{l("已配置或重启客户端？单独开始首次同步", "Already configured or restarted? Run initial sync")}</summary>
-        <CopyBox text={sync} />
-      </details>
     </>}
+    {result && guide && <details className="lk-details">
+      <summary>{l("已配置或重启客户端？单独开始首次同步", "Already configured or restarted? Run initial sync")}</summary>
+      <CopyBox text={sync} />
+    </details>}
   </div>;
 }

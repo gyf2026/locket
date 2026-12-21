@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from . import __version__, input_dimensions as dims
-from .connect import build_runtime_instructions
+from .connect import build_runtime_instructions, is_skill_only_client
 from .context.schema import FACT_CATEGORIES
 from .corrections import Correction, contains_term, correction_pairs, unique_aliases
 from .journal_visibility import TASK_FIELDS, related_task_ids
@@ -1520,6 +1520,7 @@ class MemoryService:
             global_en=global_inst["en"],
             allowed_tools=perms["allowed_tools"],
         )
+        client_type = self.store.token_client_type(p.name) if p.token_id else ""
         instructions = build_runtime_instructions(
             scopes,
             sync_policy=sync_policy,
@@ -1529,6 +1530,7 @@ class MemoryService:
             global_en=global_inst["en"],
             custom_zh=sync_raw.get("custom_prompt_zh") or "",
             custom_en=sync_raw.get("custom_prompt_en") or "",
+            transport="skill" if is_skill_only_client(client_type) else "mcp",
         )
         if "get_health" in perms["allowed_tools"]:
             instructions["zh"] += (

@@ -1395,6 +1395,28 @@ def web_router(get_update_config: Callable[[], UpdateConfig] | None = None) -> A
         "SHA256SUMS.txt",
     }
     allowed_scripts = {"install-recorder.sh", "install-recorder.ps1"}
+    allowed_skills = {"locket-http", "locket", "locket-admin"}
+
+    @router.get("/skills/{skill_name}/SKILL.md", include_in_schema=False)
+    async def skill_document(skill_name: str) -> Response:
+        if skill_name not in allowed_skills:
+            return Response(status_code=404)
+        repo = "gyf2026/locket-memory"
+        mirror = ""
+        if get_update_config is not None:
+            cfg = get_update_config()
+            repo = (getattr(cfg, "repo", "") or repo).strip()
+            mirror = (getattr(cfg, "mirror", "") or "").strip()
+        repo_root = Path(__file__).resolve().parents[3]
+        local_skill = repo_root / "skills" / skill_name / "SKILL.md"
+        if local_skill.is_file():
+            return FileResponse(
+                local_skill,
+                media_type="text/markdown; charset=utf-8",
+                headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
+            )
+        raw_url = f"https://raw.githubusercontent.com/{repo}/main/skills/{skill_name}/SKILL.md"
+        return RedirectResponse(apply_mirror(raw_url, mirror))
 
     @router.get("/downloads/{filename}", include_in_schema=False)
     async def recorder_download(filename: str) -> Response:

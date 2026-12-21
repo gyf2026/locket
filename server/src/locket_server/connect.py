@@ -33,6 +33,8 @@ CLIENTS = (
     "doubao-work",
     "xiaodou",
     "muse",
+    "today",
+    "skill-agent",
     "openclaw",
     "windsurf",
     "trae",
@@ -42,13 +44,45 @@ CLIENTS = (
     "hermes",
     "other",
 )
-ONLINE_CLIENTS = ("muse", "xiaodou", "doubao-work", "other")
+LEGACY_CLIENTS = ("xiaodou", "doubao-work")
+SKILL_ONLY_CLIENTS = frozenset({"skill-agent", "xiaodou"})
+DEFAULT_SKILL_REPO = "gyf2026/locket-memory"
+SKILL_HTTP_NAME = "locket-http"
+ONLINE_CLIENTS = ("muse", "today", "other", "skill-agent")
 ONLINE_CLIENT_META: dict[str, dict[str, str]] = {
-    "muse": {"client": "muse", "id": "muse", "label": "Muse", "description": "线上个人 Agent，支持导入 HTTP MCP JSON"},
-    "xiaodou": {"client": "xiaodou", "id": "xiaodou", "label": "小豆 (Xiaodou)", "description": "线上个人 Agent，支持 HTTP MCP 接入"},
-    "doubao-work": {"client": "doubao-work", "id": "doubao-work", "label": "豆包工作台", "description": "线上个人 Agent，支持 HTTP MCP 接入"},
-    "other": {"client": "other", "id": "other", "label": "通用 HTTP / stdio", "description": "适用于其他支持 MCP 的客户端或自定义脚本"},
+    "muse": {
+        "client": "muse",
+        "id": "muse",
+        "label": "Muse",
+        "transport": "mcp",
+        "description": "云端个人 Agent，支持 HTTP MCP 接入",
+    },
+    "today": {
+        "client": "today",
+        "id": "today",
+        "label": "Today",
+        "transport": "mcp",
+        "description": "云端个人 Agent，支持 HTTP MCP 接入",
+    },
+    "other": {
+        "client": "other",
+        "id": "other",
+        "label": "其他支持 MCP 的 Agent",
+        "transport": "mcp",
+        "description": "适用于其他支持 Streamable HTTP / stdio MCP 的云端或自定义 Agent",
+    },
+    "skill-agent": {
+        "client": "skill-agent",
+        "id": "skill-agent",
+        "label": "其他仅支持 Skill 的 Agent",
+        "transport": "skill",
+        "description": "适用于小豆等不支持 MCP、仅支持 Skill 的云端 Agent",
+    },
 }
+
+
+def is_skill_only_client(client: str | None) -> bool:
+    return (client or "").strip().lower() in SKILL_ONLY_CLIENTS
 LOCAL_CLIENTS: dict[str, dict[str, Any]] = {
     "workbuddy": {"id": "workbuddy", "label": "WorkBuddy", "category": "ide", "config_format": "json", "supports_skill": True},
     "codex": {"id": "codex", "label": "Codex", "category": "cli", "config_format": "toml", "supports_skill": True},
@@ -174,9 +208,35 @@ READ_TOOLS = (
 )
 
 
+def base_url(url: str) -> str:
+    """去掉末尾的 /mcp、/api/skill 与斜杠，得到服务根地址。"""
+    cleaned = url.strip().rstrip("/")
+    for suffix in ("/api/skill", "/mcp"):
+        if cleaned.endswith(suffix):
+            cleaned = cleaned[: -len(suffix)].rstrip("/")
+            break
+    return cleaned
+
+
 def mcp_url(base: str) -> str:
     """服务地址(如 http://127.0.0.1:8765 或 https://x.ts.net:8443)加上 /mcp。"""
-    return base.rstrip("/") + "/mcp"
+    return base_url(base) + "/mcp"
+
+
+def skill_api_url(url: str) -> str:
+    """返回供仅支持 Skill 的 Agent 使用的无状态 HTTP API 根地址。"""
+    return base_url(url) + "/api/skill"
+
+
+def skill_doc_url(url: str, skill_name: str = SKILL_HTTP_NAME) -> str:
+    """返回 Locket 实例托管的 Skill 文档地址。"""
+    return base_url(url) + f"/skills/{skill_name}/SKILL.md"
+
+
+def skill_repo_url(repo: str = DEFAULT_SKILL_REPO, skill_name: str = SKILL_HTTP_NAME) -> str:
+    """返回 GitHub 仓库中的 Skill 文档地址。"""
+    clean_repo = (repo or DEFAULT_SKILL_REPO).strip().strip("/")
+    return f"https://github.com/{clean_repo}/blob/main/skills/{skill_name}/SKILL.md"
 
 
 def client_supports(client: str, url: str) -> tuple[bool, str]:
@@ -417,6 +477,18 @@ def _other(token: str, url: str) -> dict[str, str]:
     return {"json": _dumps({"mcpServers": {SERVER_NAME: {"type": "http", **_http_entry(token, url)}}})}
 
 
+def _skill_agent(token: str, url: str, token_env: str = TOKEN_ENV, repo: str = DEFAULT_SKILL_REPO) -> dict[str, str]:
+    return {
+        "transport": "skill",
+        "api_base": skill_api_url(url),
+        "skill_url": skill_doc_url(url),
+        "skill_repo_url": skill_repo_url(repo),
+        "skill_path": f"skills/{SKILL_HTTP_NAME}/SKILL.md",
+        "auth_header": f"Bearer {token}",
+        "token_env": token_env,
+    }
+
+
 def _universal_fields(token: str, server_dir: Path, stdio: bool, token_env: str = TOKEN_ENV) -> dict[str, str]:
     """所有客户端通用的认证头与本机 stdio 接入参数(stdio 仅在本机且非容器时提供)。"""
     extra = {"auth_header": f"Bearer {token}", "token_env": token_env}
@@ -429,31 +501,42 @@ def _universal_fields(token: str, server_dir: Path, stdio: bool, token_env: str 
 
 
 def client_setups(
-    token: str, url: str, server_dir: Path, stdio: bool, *, name: str | None = None,
+    token: str,
+    url: str,
+    server_dir: Path,
+    stdio: bool,
+    *,
+    name: str | None = None,
+    repo: str = DEFAULT_SKILL_REPO,
 ) -> dict[str, dict[str, str]]:
     """每个客户端的接入方式:link(点一下)、command(复制到终端)或 json/toml(粘贴到配置文件)。
+    仅支持 Skill 的客户端返回 HTTP Skill API 与 SKILL.md 地址，不附带 MCP 配置或 stdio。
     stdio 只在本机接入且不在容器里时为 True。"""
     env_var = token_env_name(name)
-    generic = _other(token, url)
+    mcp_endpoint = mcp_url(url)
+    generic = _other(token, mcp_endpoint)
     universal = _universal_fields(token, server_dir, stdio, token_env=env_var)
     setups: dict[str, dict[str, str]] = {
-        "kiro": _kiro(token, url),
-        "claude-code": _claude_code(token, url),
-        "claude-desktop": _claude_desktop(token, url, server_dir, stdio),
-        "cursor": _cursor(token, url),
-        "vscode": _vscode(token, url),
-        "codex": _codex(token, url, server_dir, stdio, token_env=env_var),
-        "antigravity": _antigravity(token, url),
-        "workbuddy": _workbuddy(token, url),
-        "windsurf": _windsurf(token, url),
-        "gemini-cli": _gemini_cli(token, url),
-        "trae": _trae(token, url),
-        "cherry-studio": _cherry_studio(token, url),
-        "openclaw": _openclaw(token, url),
-        "deepseek-harness": _deepseek_harness(token, url),
-        "hermes": _hermes(token, url),
+        "kiro": _kiro(token, mcp_endpoint),
+        "claude-code": _claude_code(token, mcp_endpoint),
+        "claude-desktop": _claude_desktop(token, mcp_endpoint, server_dir, stdio),
+        "cursor": _cursor(token, mcp_endpoint),
+        "vscode": _vscode(token, mcp_endpoint),
+        "codex": _codex(token, mcp_endpoint, server_dir, stdio, token_env=env_var),
+        "antigravity": _antigravity(token, mcp_endpoint),
+        "workbuddy": _workbuddy(token, mcp_endpoint),
+        "windsurf": _windsurf(token, mcp_endpoint),
+        "gemini-cli": _gemini_cli(token, mcp_endpoint),
+        "trae": _trae(token, mcp_endpoint),
+        "cherry-studio": _cherry_studio(token, mcp_endpoint),
+        "openclaw": _openclaw(token, mcp_endpoint),
+        "deepseek-harness": _deepseek_harness(token, mcp_endpoint),
+        "hermes": _hermes(token, mcp_endpoint),
     }
     for cid in CLIENTS:
+        if cid in SKILL_ONLY_CLIENTS:
+            setups[cid] = _skill_agent(token, mcp_endpoint, token_env=env_var, repo=repo)
+            continue
         entry = setups.setdefault(cid, dict(generic))
         for k, v in universal.items():
             entry.setdefault(k, v)
@@ -549,16 +632,23 @@ def _prompt_zh(
     turn_sync: str = "",
     work_sync: str = "",
     schedule_sync: str = "",
+    transport: str = "mcp",
 ) -> str:
     tz_note = f"（用户时区：{timezone}）" if timezone else ""
+    is_skill = transport == "skill"
+    intro_zh = (
+        f"你可以通过 Locket HTTP Skill API（`/api/skill/tools/<工具名>`，配合 `skills/locket-http`）使用我的个人记忆与上下文中心 Locket{tz_note}。它保存了我的长期偏好、日常语音材料、跨客户端项目进展、约定与待办。"
+        if is_skill
+        else f"你可以通过 MCP 服务器 `locket` 使用我的个人记忆与上下文中心 Locket{tz_note}。它保存了我的长期偏好、日常语音材料、跨客户端项目进展、约定与待办。"
+    )
     lines = [
-        f"你可以通过 MCP 服务器 `locket` 使用我的个人记忆与上下文中心 Locket{tz_note}。它保存了我的长期偏好、日常语音材料、跨客户端项目进展、约定与待办。",
+        intro_zh,
         *(
             [
                 *_mcp_connection_lines_zh(url=url, stdio=stdio, server_dir=server_dir, name=name),
                 "- 接入后调用一次 `get_my_permissions` 即可获取最新 `instructions` 和 `pending_actions`；普通工具返回的 `_locket_update` 也可能附带更新后的规则。",
             ]
-            if include_mcp_setup
+            if include_mcp_setup and not is_skill
             else []
         ),
         session_policy,
@@ -657,9 +747,15 @@ def _prompt_zh(
     if can_review and editable_categories:
         lines.append("- 向我确认后，可用 `confirm_fact` 确认或驳回有相应类别读写权限的事实；敏感事实另需 `sensitive:read` 和 `sensitive:edit`。")
     if is_admin:
-        lines.append("- 你拥有 `admin` 权限，可用 `get_settings` 查看配置，在线服务的 HTTP MCP 支持 `pause_listening` 暂停或恢复收音。`use_llm` 可切换到本地模型或我已授权并配置好的云端模型。修改前先告诉我要改什么。")
+        if is_skill:
+            lines.append("- 你拥有 `admin` 权限，可用 `get_settings` 查看配置，通过 HTTP Skill API 支持 `pause_listening` 暂停或恢复收音。`use_llm` 可切换到本地模型或我已授权并配置好的云端模型。修改前先告诉我要改什么。")
+        else:
+            lines.append("- 你拥有 `admin` 权限，可用 `get_settings` 查看配置，在线服务的 HTTP MCP 支持 `pause_listening` 暂停或恢复收音。`use_llm` 可切换到本地模型或我已授权并配置好的云端模型。修改前先告诉我要改什么。")
     if can_write_any:
-        lines.append("如果你的客户端支持 Agent Skills（Kiro、Claude Code、Codex 等），另外安装 Locket 仓库里的 `skills/locket`，里面有更详细的记录规则。")
+        if is_skill:
+            lines.append("请配合 Locket 仓库里的 `skills/locket-http`（HTTP Skill 说明）调用上述工具，里面包含鉴权、错误处理与完整记录规则。")
+        else:
+            lines.append("如果你的客户端支持 Agent Skills（Kiro、Claude Code、Codex 等），另外安装 Locket 仓库里的 `skills/locket`，里面有更详细的记录规则。")
     if global_instructions.strip():
         lines.append(f"\n【全局规则】\n{global_instructions.strip()}")
     return "\n".join(lines)
@@ -705,16 +801,23 @@ def _prompt_en(
     turn_sync: str = "",
     work_sync: str = "",
     schedule_sync: str = "",
+    transport: str = "mcp",
 ) -> str:
     tz_note = f" (User timezone: {timezone})" if timezone else ""
+    is_skill = transport == "skill"
+    intro_en = (
+        f"You can use my personal memory & context hub, Locket, via the Locket HTTP Skill API (`/api/skill/tools/<tool_name>`, with `skills/locket-http`){tz_note}. It stores my preferences, spoken memories, shared project work progress, appointments, and to-dos."
+        if is_skill
+        else f"You can use my personal memory & context hub, Locket, through the MCP server `locket`{tz_note}. It stores my preferences, spoken memories, shared project work progress, appointments, and to-dos."
+    )
     lines = [
-        f"You can use my personal memory & context hub, Locket, through the MCP server `locket`{tz_note}. It stores my preferences, spoken memories, shared project work progress, appointments, and to-dos.",
+        intro_en,
         *(
             [
                 *_mcp_connection_lines_en(url=url, stdio=stdio, server_dir=server_dir, name=name),
                 "- Once connected, call `get_my_permissions` to receive the latest `instructions` and `pending_actions`. Ordinary tool responses may also carry updated rules in `_locket_update`.",
             ]
-            if include_mcp_setup
+            if include_mcp_setup and not is_skill
             else []
         ),
         session_policy,
@@ -814,9 +917,15 @@ def _prompt_en(
     if can_review and editable_categories:
         lines.append("- After checking with me, use `confirm_fact` to confirm or reject facts in categories you can both read and write. Sensitive facts also require `sensitive:read` and `sensitive:edit`.")
     if is_admin:
-        lines.append("- As `admin`, use `get_settings` to view config and `pause_listening` over HTTP MCP to pause or resume recording. `use_llm` can switch to a local model or a cloud provider I have approved and configured. Tell me what you will change first.")
+        if is_skill:
+            lines.append("- As `admin`, use `get_settings` to view config and `pause_listening` via the HTTP Skill API to pause or resume recording. `use_llm` can switch to a local model or a cloud provider I have approved and configured. Tell me what you will change first.")
+        else:
+            lines.append("- As `admin`, use `get_settings` to view config and `pause_listening` over HTTP MCP to pause or resume recording. `use_llm` can switch to a local model or a cloud provider I have approved and configured. Tell me what you will change first.")
     if can_write_any:
-        lines.append("If your client supports Agent Skills (Kiro, Claude Code, Codex and others), also install `skills/locket` from the Locket repository; it has more detailed logging rules.")
+        if is_skill:
+            lines.append("Use `skills/locket-http` from the Locket repository for HTTP Skill authentication, error handling, and detailed logging rules.")
+        else:
+            lines.append("If your client supports Agent Skills (Kiro, Claude Code, Codex and others), also install `skills/locket` from the Locket repository; it has more detailed logging rules.")
     if global_instructions.strip():
         lines.append(f"\n[Global Rules]\n{global_instructions.strip()}")
     return "\n".join(lines)
@@ -829,11 +938,33 @@ def connection_prompt(
     url: str,
     name: str | None = None,
     server_dir: Path | None = None,
+    client: str | None = None,
+    repo: str = DEFAULT_SKILL_REPO,
 ) -> dict[str, str]:
-    """Generate short onboarding prompts; MCP supplies the live rules."""
+    """Generate short onboarding prompts; MCP or HTTP Skill supplies the live rules."""
     env_var = token_env_name(name)
     identity_zh = f"，核对 `principal` 为 `{name}`，不符时停止并告知我" if name else ""
     identity_en = f" and verify `principal` is `{name}`. Stop and tell me if it differs" if name else ""
+    if is_skill_only_client(client):
+        api_base = skill_api_url(url)
+        doc_url = skill_doc_url(url)
+        repo_url = skill_repo_url(repo)
+        return {
+            "zh": "\n\n".join((
+                f"当前客户端不支持 MCP，请使用 Locket HTTP Skill（Skill 文档：{doc_url} 或 {repo_url}；HTTP API：{api_base}）。"
+                f"请先通过安全输入或密钥存储获取当前接入专用的 `{env_var}`，作为 `Authorization: Bearer <LOCKET_TOKEN>` 请求头（不要回显或记录）。",
+                f"1. 调用 `POST {api_base}/tools/get_my_permissions`（请求体 `{{\"lang\":\"zh\"}}`）{identity_zh}。\n"
+                f"2. 用返回的 `policy_version` 作为 `known_policy_version` 再调用一次确认策略。\n"
+                f"3. 按需调用 `GET {api_base}/tools` 获取可用工具与参数，按最新的 `instructions`、`allowed_tools`、`sync_policy` 和 `pending_actions` 通过 `POST {api_base}/tools/<工具名>` 完成首次同步及后续任务，并用 `ack_sync_status` 回传结果。收到 `_locket_update` 时重新核对，未完成的任务请如实说明。",
+            )),
+            "en": "\n\n".join((
+                f"This client does not support MCP. Use the Locket HTTP Skill (Skill doc: {doc_url} or {repo_url}; HTTP API: {api_base}). "
+                f"Obtain this connection's `{env_var}` via secure input or secret storage and send it as `Authorization: Bearer <LOCKET_TOKEN>` (never echo or log it).",
+                f"1. Call `POST {api_base}/tools/get_my_permissions` with `{{\"lang\":\"en\"}}`{identity_en}.\n"
+                f"2. Call again with the returned `policy_version` as `known_policy_version` to confirm the policy.\n"
+                f"3. Optionally call `GET {api_base}/tools` for schemas, then follow the latest `instructions`, `allowed_tools`, `sync_policy` and `pending_actions` via `POST {api_base}/tools/<tool_name>`, acknowledging completion with `ack_sync_status`. Recheck on `_locket_update` and report unfinished work.",
+            )),
+        }
     stdio = (
         f" `uv run --no-sync --directory {shlex.quote(str(server_dir))} locket mcp` (`{TOKEN_ENV}=<{env_var}>`)."
         if server_dir is not None else ""
@@ -871,6 +1002,7 @@ def agent_prompt(
     bounded: bool = False,
     project_limited: bool = False,
     rules: dict[str, Any] | None = None,
+    transport: str = "mcp",
 ) -> dict[str, str]:
     """按细粒度权限与同步策略生成中英文推荐提示词。"""
     from .context_rules import DEFAULT_MCP_RULES
@@ -910,6 +1042,7 @@ def agent_prompt(
         "server_dir": server_dir,
         "include_mcp_setup": include_mcp_setup,
         "name": name,
+        "transport": transport,
     }
     def _rule_text(key: str, lang: str) -> str:
         entry = rules.get(key) or DEFAULT_MCP_RULES[key]
@@ -951,8 +1084,9 @@ def build_runtime_instructions(
     bounded: bool = False,
     project_limited: bool = False,
     rules: dict[str, Any] | None = None,
+    transport: str = "mcp",
 ) -> dict[str, str]:
-    """为已连接 MCP 的 Agent 动态合成精简的运行时指令（含全局指令与自定义提示词）。"""
+    """为已连接 MCP 或 HTTP Skill 的 Agent 动态合成精简的运行时指令（含全局指令与自定义提示词）。"""
     generated = agent_prompt(
         scopes,
         sync_policy=sync_policy,
@@ -961,6 +1095,7 @@ def build_runtime_instructions(
         bounded=bounded, project_limited=project_limited,
         global_zh=global_zh,
         global_en=global_en,
+        transport=transport,
     )
     zh_custom = (custom_zh or "").strip()
     en_custom = (custom_en or "").strip()
