@@ -4,6 +4,10 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.58] - 2026-12-21
+
+- Combined release aligning the desktop recorder (previously 1.7.38) with the backend; the recorder now checks updates and releases at `gyf2026/locket-memory`. No backend behavior changes beyond the version.
+
 ## [1.7.57] - 2026-12-21
 
 - Added MCP todo tools (create, update, complete) with project-bounded token checks, `journal_hidden` handling and permission scopes; documented in the API contract.

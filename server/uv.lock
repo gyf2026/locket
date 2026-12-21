@@ -835,7 +835,7 @@ wheels = [
 
 [[package]]
 name = "locket-server"
-version = "1.7.57"
+version = "1.7.58"
 source = { editable = "." }
 default-groups = []
 dependencies = [
