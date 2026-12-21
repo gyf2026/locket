@@ -200,7 +200,7 @@ export function JournalApp({
   return (
     <div className="mx-auto w-full max-w-[1360px] px-4 py-6 sm:px-6">
       <div className="flex flex-col gap-6 md:flex-row md:items-start">
-        <aside className="sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] flex shrink-0 flex-col gap-3 bg-[var(--surface-glass)] backdrop-blur-xl md:top-[calc(var(--lk-topbar-h)+1.25rem)] md:w-52 md:bg-transparent md:backdrop-blur-none">
+        <aside className="sticky top-[var(--lk-topbar-h)] z-[var(--lk-z-sticky)] flex shrink-0 flex-col gap-3 bg-[var(--surface-glass)] backdrop-blur-md will-change-transform md:top-[calc(var(--lk-topbar-h)+1.25rem)] md:w-52 md:bg-transparent md:backdrop-blur-none">
           <NavList label={t("记忆仓库")} groups={navGroups} />
           {org && ((org.pending ?? 0) > 0 || (org.refresh_pending ?? 0) > 0 || (org.materials_pending ?? 0) > 0) && (
             <button

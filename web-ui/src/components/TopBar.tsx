@@ -208,7 +208,7 @@ export function TopBar({
   return (
     <header
       ref={headerRef}
-      className={`sticky top-0 z-[var(--lk-z-header)] border-b bg-[var(--surface-glass)] backdrop-blur-xl backdrop-saturate-180 transition-colors ${scrolled ? "border-[var(--border-hairline)] shadow-xs" : "border-transparent"}`}
+      className={`sticky top-0 z-[var(--lk-z-header)] will-change-transform border-b bg-[var(--surface-glass)] backdrop-blur-md backdrop-saturate-180 transition-[border-color,box-shadow] ${scrolled ? "border-[var(--border-hairline)] shadow-xs" : "border-transparent"}`}
     >
       <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
         <div className="flex items-center gap-3 sm:gap-5">
