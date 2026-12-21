@@ -240,7 +240,7 @@ export function MemoryInspectorDrawer({
         label: (
           <span className="inline-flex items-center gap-1.5">
             <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t("纠正")}</span>
+            <span>{t("智能纠正")}</span>
           </span>
         ),
       },
@@ -729,7 +729,7 @@ export function MemoryInspectorDrawer({
 
               <div className="space-y-1.5">
                 <label htmlFor={`${formId}-correct`} className="block text-sm font-medium text-[var(--text-primary)]">
-                  {t("纠正")}
+                  {t("智能纠正")}
                 </label>
                 <textarea
                   id={`${formId}-correct`}

@@ -71,7 +71,7 @@ def _parse_turn_from_body(body: str) -> dict[str, Any] | None:
     }
 
 
-def _turn_body(turn: dict[str, Any]) -> tuple[str, str]:
+def _turn_body(turn: dict[str, Any]) -> tuple[str, str, list[dict[str, str]]]:
     """Keep provenance in the material itself, including when only a digest survives."""
     if not isinstance(turn, dict):
         raise InvalidInput("turn 必须是对象")
@@ -90,15 +90,30 @@ def _turn_body(turn: dict[str, Any]) -> tuple[str, str]:
     content = turn.get(key, "")
     if not content.strip():
         raise InvalidInput(f"turn.{key} 不能为空")
-    if source == "original" and len(content) > 500:
-        raise InvalidInput("超过 500 字的用户输入请结构化整理后用 structured 提交")
-    if len(turn.get("reply", "")) > 200:
-        raise InvalidInput("turn.reply 请结构化概括到 200 字以内")
+    warnings: list[dict[str, str]] = []
+    if source == "original":
+        if len(content) > 1000:
+            raise InvalidInput("超过 1000 字的用户输入请结构化整理后用 structured 提交")
+        if len(content) > 500:
+            warnings.append({
+                "code": "turn_user_over_500",
+                "field": "turn.user",
+                "message": "本次用户输入未压缩到500字以内（本次已正常接收；超过500字建议改用 structured 分项整理，超过1000字将拒绝）。",
+            })
+    reply = turn.get("reply", "")
+    if len(reply) > 1000:
+        raise InvalidInput("turn.reply 超过 1000 字，请适度摘要压缩到 500 字以内")
+    if len(reply) > 500:
+        warnings.append({
+            "code": "turn_reply_over_500",
+            "field": "turn.reply",
+            "message": "本次Agent回复未压缩到500字以内（本次已正常接收；超过500字建议适度摘要压缩，超过1000字将拒绝）。",
+        })
     mid = turn.get("id", "").strip()
     if len(mid) > 200:
         raise InvalidInput("turn.id 最多 200 个字符")
     data = {k: sanitize_text(v)[0] for k, v in turn.items() if k != "id"}
-    return json.dumps({"turn": data}, ensure_ascii=False, sort_keys=True), mid
+    return json.dumps({"turn": data}, ensure_ascii=False, sort_keys=True), mid, warnings
 
 
 def _similarity(a: str, b: str) -> float:
@@ -537,12 +552,13 @@ class ContextService:
                 workspace = hashlib.sha256(json.dumps([device_id.strip(), path]).encode()).hexdigest()
         turn_id = ""
         parsed_turn = None
+        turn_warnings: list[dict[str, str]] = []
         if turn is not None:
             if p.projects is not None or not has_scope(p, "memory:write"):
                 raise PermissionDenied("逐轮上报需要不限项目的 memory:write 权限")
             if text.strip() or source_type != "agent" or report_kind != "conversation":
                 raise InvalidInput("turn 仅用于 conversation，不能同时传 text")
-            text, turn_id = _turn_body(turn)
+            text, turn_id, turn_warnings = _turn_body(turn)
             parsed_turn = _parse_turn_from_body(text)
         items = items or []
         if not items and not text.strip():
@@ -557,16 +573,18 @@ class ContextService:
         session_title = sanitize_text(" ".join(session_title.split()))[0].strip()
         is_conversation = report_kind == "conversation" or bool(session_id or session_title)
         feedback: dict[str, Any] = {}
+        if turn_warnings:
+            feedback["warnings"] = list(turn_warnings)
         if is_conversation:
             if source_type != "agent":
                 raise InvalidInput("会话信息仅用于 Agent 上报")
             if not session_title:
-                feedback["warnings"] = [{
+                feedback.setdefault("warnings", []).append({
                     "code": "missing_session_title",
                     "field": "session_title",
                     "message": "提交不规范：缺少会话标题。本次可照常入库；后续请沿用同一会话标题。 "
                                "Submission format warning: session_title is missing. Reuse the same title on future reports.",
-                }]
+                })
             if len(session_id) > 200:
                 raise InvalidInput("session_id 最多 200 个字符")
             if not session_id and session_title:

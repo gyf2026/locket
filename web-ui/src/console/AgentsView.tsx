@@ -317,7 +317,7 @@ function SyncPolicyEditor({
       <div className="space-y-2">
         {!projectLimited && (scopes.includes("memory:write") || scopes.includes("write")) && (
           <p className="m-0 text-xs text-[var(--text-muted)]">
-            {t("每轮用户输入不超过 500 字时上报原文，超过时分项整理。Agent 回复概括到 200 字以内。历史原文不可用时只报可追溯的摘要。")}
+            {t("每轮用户输入不超过 500 字时上报原文，超过时分项整理。Agent 回复不超过 500 字无需压缩，超过时适度摘要到 500 字以内。历史原文不可用时只报可追溯的摘要。")}
           </p>
         )}
         {canBackfill && (

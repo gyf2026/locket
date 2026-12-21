@@ -11,6 +11,7 @@ import {
   MoreHorizontal,
   PenLine,
   Pencil,
+  RotateCw,
   Smartphone,
   Sparkles,
   Trash2,
@@ -43,6 +44,7 @@ export interface MemoryCardProps {
   onToggleSelect?: (id: string, checked: boolean) => void;
   onInspect: (item: MemoryItem, tab: InspectorTab) => void;
   onDeleted?: (id: string) => void;
+  onReorganized?: (result: { memory_id: string; memory_ids: string[]; count: number; split: boolean }) => void;
   onTagClick?: (type: "topic" | "person", name: string) => void;
   onSourceClick?: (source: string) => void;
   timelineHeading?: ReactNode;
@@ -59,6 +61,7 @@ export const MemoryCard = memo(function MemoryCard({
   onToggleSelect,
   onInspect,
   onDeleted,
+  onReorganized,
   onTagClick,
   onSourceClick,
   timelineHeading,
@@ -70,6 +73,7 @@ export const MemoryCard = memo(function MemoryCard({
   const confirm = useConfirm();
   const { toast, showError } = useToast();
   const [deleting, setDeleting] = useState(false);
+  const [reorganizing, setReorganizing] = useState(false);
   const [keeping, setKeeping] = useState(false);
   const [kept, setKept] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -218,6 +222,38 @@ export const MemoryCard = memo(function MemoryCard({
       showError(err);
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleReorganize = async () => {
+    const baseMsg = t("将对该卡片对应的所有原始录音转写重新整理；若包含不同设备或不同场景的录音，会自动拆分为多条记忆。");
+    const ok = await confirm({
+      title: t("重新整理"),
+      message: item.edited_by
+        ? `${baseMsg} ${t("当前手动修改将被新整理结果替换（旧版本仍保留在修改历史中）。")}`
+        : baseMsg,
+      confirmLabel: t("确认重新整理"),
+    });
+    if (!ok) return;
+    setReorganizing(true);
+    try {
+      const res = await apiPost<{
+        ok: boolean;
+        memory_id: string;
+        memory_ids: string[];
+        count: number;
+        split: boolean;
+      }>("/api/admin/memories/reorganize", { id: item.id });
+      toast(
+        res.split
+          ? t("已重新整理，拆分为 {0} 条记忆", res.count)
+          : t("已重新整理该条录音记忆"),
+      );
+      onReorganized?.(res);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setReorganizing(false);
     }
   };
 
@@ -411,7 +447,7 @@ export const MemoryCard = memo(function MemoryCard({
           </div>
         )}
 
-        {/* Action bar：原文 / 编辑常驻，其余收进「更多」 */}
+        {/* Action bar：录音摘要卡片平铺常用操作；其他卡片保持「更多」菜单 */}
         <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-hairline)]/70 pt-2.5">
           {isTranscriptCapable && (
             <Button size="sm" variant="ghost" onClick={() => onInspect(item, "transcript")}>
@@ -425,76 +461,113 @@ export const MemoryCard = memo(function MemoryCard({
               <span>{t("编辑")}</span>
             </Button>
           )}
-          <div className="ml-auto"><HideMemoryButton id={journalEntryId(item.id)}
-            label={recording ? [recording.kind, recording.devices, recording.title].join(" · ") : title || bodyText || displayKind} /></div>
-          <div ref={menuRef} className="relative">
-            <span ref={triggerRef} className="inline-flex">
+          {isTranscriptCapable && item.edited_by && (
+            <Button size="sm" variant="ghost" onClick={() => onInspect(item, "history")}>
+              <History className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("修改历史")}</span>
+            </Button>
+          )}
+          {isTranscriptCapable ? (
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              <HideMemoryButton id={journalEntryId(item.id)}
+                label={recording ? [recording.kind, recording.devices, recording.title].join(" · ") : title || bodyText || displayKind} />
+              <Button size="sm" variant="ghost" onClick={() => onInspect(item, "correct")}>
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("智能纠正")}</span>
+              </Button>
               <Button
                 size="sm"
                 variant="ghost"
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                aria-controls={menuId}
-                onClick={toggleMenu}
+                disabled={reorganizing || deleting}
+                onClick={() => void handleReorganize()}
               >
-                <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t("更多")}</span>
+                <RotateCw className={`h-3.5 w-3.5 ${reorganizing ? "motion-safe:animate-spin" : ""}`.trim()} aria-hidden="true" />
+                <span>{reorganizing ? t("重新整理中…") : t("重新整理")}</span>
               </Button>
-            </span>
-            {menuOpen && (
-              <div
-                id={menuId}
-                ref={menuPanelRef}
-                role="menu"
-                onKeyDown={handleMenuKeyDown}
-                className={`lk-card lk-anim-rise absolute right-0 z-[var(--lk-z-popover)] min-w-36 overflow-hidden p-1 shadow-lg ${
-                  menuUp ? "bottom-full mb-1" : "top-full mt-1"
-                }`}
+              <Button
+                size="sm"
+                variant="danger-ghost"
+                disabled={deleting || reorganizing}
+                onClick={() => void handleDelete()}
               >
-                {!isSegment && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="lk-menu-item"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onInspect(item, "correct");
-                    }}
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("删除")}</span>
+              </Button>
+            </div>
+          ) : (
+            <>
+              <div className="ml-auto"><HideMemoryButton id={journalEntryId(item.id)}
+                label={recording ? [recording.kind, recording.devices, recording.title].join(" · ") : title || bodyText || displayKind} /></div>
+              <div ref={menuRef} className="relative">
+                <span ref={triggerRef} className="inline-flex">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    aria-controls={menuId}
+                    onClick={toggleMenu}
                   >
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{t("纠正")}</span>
-                  </button>
-                )}
-                {item.edited_by && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="lk-menu-item"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onInspect(item, "history");
-                    }}
+                    <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t("更多")}</span>
+                  </Button>
+                </span>
+                {menuOpen && (
+                  <div
+                    id={menuId}
+                    ref={menuPanelRef}
+                    role="menu"
+                    onKeyDown={handleMenuKeyDown}
+                    className={`lk-card lk-anim-rise absolute right-0 z-[var(--lk-z-popover)] min-w-36 overflow-hidden p-1 shadow-lg ${
+                      menuUp ? "bottom-full mb-1" : "top-full mt-1"
+                    }`}
                   >
-                    <History className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{t("修改历史")}</span>
-                  </button>
+                    {!isSegment && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="lk-menu-item"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onInspect(item, "correct");
+                        }}
+                      >
+                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t("纠正")}</span>
+                      </button>
+                    )}
+                    {item.edited_by && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="lk-menu-item"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onInspect(item, "history");
+                        }}
+                      >
+                        <History className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t("修改历史")}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="lk-menu-item text-[var(--bad-fg)]"
+                      disabled={deleting}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        void handleDelete();
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t("删除")}</span>
+                    </button>
+                  </div>
                 )}
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="lk-menu-item text-[var(--bad-fg)]"
-                  disabled={deleting}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    void handleDelete();
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{t("删除")}</span>
-                </button>
               </div>
-            )}
-          </div>
+            </>
+          )}
         </div>
       </div>
     </article>

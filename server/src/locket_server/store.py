@@ -1829,6 +1829,112 @@ class Store:
                 queue_voice_memory(c, mid, window, now, summary_text=final_text)
             return True
 
+    def replace_summary_entries(
+        self,
+        source_id: int,
+        memory_id: int,
+        window: list[Segment],
+        now: datetime,
+        entries: list[tuple[list[Segment], str, str, str | None, dict[str, Any], dict[str, list[str]]]],
+        *,
+        editor: str = "owner",
+        reason: str = "重新整理录音记忆",
+        transcript_reviews: list | None = None,
+    ) -> list[int] | None:
+        """单条录音记忆重新整理：原位更新第一项（记录编辑历史），其余拆分项新建为独立记忆并隔离语音材料。"""
+        mid = int(memory_id)
+        if not entries or not all(e_segs for e_segs, *_ in entries):
+            return None
+        when = to_iso(now)
+        with self._tx() as c:
+            if self._validate_summary_window(c, window, 0, advance_cursor=False) is None:
+                return None
+            row = c.execute(
+                "SELECT kind FROM memories WHERE id = ?",
+                (mid,),
+            ).fetchone()
+            if row is None or str(row[0] or "") not in ("summary", "conversation"):
+                return None
+            before = self._snapshot(c, mid)
+            c.execute(
+                "INSERT INTO memory_edits(memory_id, at, editor, reason, before_json) VALUES (?, ?, ?, ?, ?)",
+                (mid, when, editor, reason[:300], json.dumps(before, ensure_ascii=False)),
+            )
+            queue = self._read_user_merge_queue_tx(c)
+            if queue.pop(str(mid), None) is not None:
+                self._write_user_merge_queue_tx(c, queue, now)
+
+            first_segs, first_kind, first_text, first_title, first_details, first_tags = entries[0]
+            first_from = min(item.started_at for item in first_segs)
+            first_to = max(item.ended_at for item in first_segs)
+            c.execute(
+                "UPDATE memories SET kind = ?, text = ?, title = ?, details = ?,"
+                " covers_from = ?, covers_to = ?, edited_at = NULL, edited_by = NULL WHERE id = ?",
+                (
+                    first_kind,
+                    first_text,
+                    first_title,
+                    json.dumps(first_details, ensure_ascii=False) if first_details else None,
+                    first_from,
+                    first_to,
+                    mid,
+                ),
+            )
+            c.execute(
+                "INSERT INTO summary_state(memory_id, linked, revision, refreshed_at) VALUES (?, 1, 0, ?)"
+                " ON CONFLICT(memory_id) DO UPDATE SET linked = 1, revision = 0, refreshed_at = excluded.refreshed_at",
+                (mid, when),
+            )
+            c.execute("DELETE FROM summary_segments WHERE memory_id = ?", (mid,))
+            c.executemany(
+                "INSERT OR IGNORE INTO summary_segments VALUES (?, ?)",
+                [(mid, item.id) for item in first_segs],
+            )
+            c.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (mid,))
+            c.execute("DELETE FROM ctx_agent_memory_summaries WHERE memory_id = ?", (mid,))
+            c.execute("DELETE FROM memory_tags WHERE memory_id = ?", (mid,))
+            self._insert_memory_tags(c, mid, first_tags)
+            origin_ids = self._window_source_ids(c, [item.id for item in first_segs], source_id)
+            self._set_memory_sources(c, mid, origin_ids, source_id)
+
+            result_entries: list[tuple[int, list[Segment], str]] = [(mid, first_segs, first_text)]
+            for e_segs, e_kind, e_text, e_title, e_details, e_tags in entries[1:]:
+                e_first = min(item.started_at for item in e_segs)
+                e_last = max(item.ended_at for item in e_segs)
+                new_mid = self._insert_memory(
+                    c, source_id, e_kind, e_text, now, from_iso(e_first), from_iso(e_last), None, e_title, e_details,
+                )
+                self._insert_memory_tags(c, new_mid, e_tags)
+                c.execute(
+                    "INSERT INTO summary_state(memory_id, linked, revision, refreshed_at) VALUES (?, 1, 0, ?)",
+                    (new_mid, when),
+                )
+                c.executemany(
+                    "INSERT OR IGNORE INTO summary_segments VALUES (?, ?)",
+                    [(new_mid, item.id) for item in e_segs],
+                )
+                new_origin_ids = self._window_source_ids(c, [item.id for item in e_segs], source_id)
+                self._set_memory_sources(c, new_mid, new_origin_ids, source_id)
+                result_entries.append((new_mid, e_segs, e_text))
+
+            first_seg_ids = {item.id for item in first_segs}
+            detached_seg_ids = [item.id for item in window if item.id not in first_seg_ids]
+            if detached_seg_ids and c.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ctx_voice_segments'",
+            ).fetchone():
+                for off in range(0, len(detached_seg_ids), 400):
+                    chunk = detached_seg_ids[off:off + 400]
+                    marks = ",".join("?" * len(chunk))
+                    c.execute(f"DELETE FROM ctx_voice_segments WHERE segment_id IN ({marks})", chunk)
+
+            if transcript_reviews is not None:
+                save_transcript_proposals(c, transcript_reviews, now)
+                for target_mid, e_segs, e_text in result_entries:
+                    if e_text:
+                        queue_voice_memory(c, target_mid, e_segs, now, summary_text=e_text)
+
+            return [target_mid for target_mid, _, _ in result_entries]
+
     def transcript_readings(self, ids: list[int]) -> dict[int, str]:
         readings = {}
         for start in range(0, len(ids), 500):

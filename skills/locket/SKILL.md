@@ -1,6 +1,6 @@
 ---
 name: locket
-description: Use the user's Locket memory & context hub through its MCP tools. Check permissions and sync_policy with get_my_permissions, resume projects with get_handoff, query facts across work and life with query_facts and resolve_entity, verify original materials with get_evidence, track incremental changes with list_changes, report facts or text with report, update/correct facts with update_fact, confirm with confirm_fact (review:manage or admin), and check speech transcripts with search_transcript and get_conversation.
+description: Use the user's Locket memory & context hub through its MCP tools. Check permissions and sync_policy with get_my_permissions, resume projects with get_handoff, search facts and chronological user inputs with recall and query_facts, resolve entities with resolve_entity, manage to-dos directly with list_todos/create_todo/update_todo, verify original materials with get_evidence, track incremental changes with list_changes and list_agent_conversations, report facts or text with report, update/correct facts with update_fact, confirm with confirm_fact (review:manage or admin), and check speech transcripts with search_transcript and get_conversation.
 license: MIT
 metadata:
   homepage: https://github.com/gyf2026/locket-memory
@@ -24,13 +24,13 @@ Apply the latest `allowed_tools` and `access` on every policy change. For a non-
 
 1. Call `get_my_permissions` on first connection, when permissions may have changed, on denial, or when unsure, to verify identity and obtain the current policy. Confirm it by passing the returned `policy_version` as `known_policy_version`. Do not repeat it at the start of every routine new session when the policy is already known; rely on `_locket_update` on normal tool responses instead.
 2. Apply the latest `instructions`, `allowed_tools`, `sync_policy`, `pending_actions` and `reporting_guidance`. Refresh on `_locket_update`. For `waiting_for=serve`, check the background service without resubmitting.
-3. Run only authorized sync tasks in the returned scope and time window. For all backfills, skip sessions the user archived or deleted, including cached copies and summaries. These exclusions do not count as gaps. Verify results before acknowledging completion. Keep incomplete tasks pending and explain any gaps. Exclude secrets, unapproved content and verbatim Agent replies.
+3. Run only authorized sync tasks in the returned scope and time window. For all backfills, skip sessions the user archived or deleted, including cached copies and summaries. These exclusions do not count as gaps. Verify results before acknowledging completion. Keep incomplete tasks pending and explain any gaps. Exclude secrets, unapproved content and long verbatim Agent replies.
 
 ### Reporting turns
 
 When the server advertises `report.turn`, follow its current instructions. This requires `memory:write` without a project restriction. Respect enabled sync modes and exclusions. Send one report per chat or task turn with `report_kind="conversation"`, a specific session title and, when known, the actual `occurred_at`, stable `session_id` and message ID in `turn.id`. Include authorized changed items in the same report. Omit `text`.
 
-- Up to 500 characters, use `turn={"source":"original","user":"…","reply":"…"}` with the original user input after exclusions. For longer messages use `structured` and group the user's requirements, corrections, constraints and key quotes in `user`. Summarize the Agent response in `reply` by result, evidence and remaining work in at most 200 characters. Omit unknown replies.
+- Up to 500 characters, use `turn={"source":"original","user":"…","reply":"…"}` with the original user input after exclusions. For longer messages use `structured` and group the user's requirements, corrections, constraints and key quotes in `user`. For the Agent response in `reply`, keep up to 500 characters without structured compression; if over 500 characters, moderately summarize result, evidence, and remaining work within 500 characters. Omit unknown replies.
 - Backfill traceable turns the same way. For uncovered periods where only compressed context or a session digest remains, use `{"source":"compressed","summary":"…"}` or `{"source":"session","summary":"…"}` as the turn. Do not reconstruct quotes. Report inaccessible gaps. Historical requests never authorize new actions.
 - When `sync_on_turn` is enabled, report proactively only at key milestones (new requirements, explicit corrections, key decisions, completed or verified progress, before handoff, or when explicitly asked), skipping small talk, read-only lookups, and intermediate retry turns to save main-model tokens. Leave remaining missed turns to scheduled catch-ups (preferring a fast, low-cost model such as `flash` or `mini` when model selection is supported). Optionally keep a local receipt log with session, project, message IDs or fingerprints, material IDs and status. Reuse the same payload on retries. Advance only after success. Keep credentials and conversation content out of the log.
 
@@ -39,6 +39,9 @@ When the server advertises `report.turn`, follow its current instructions. This 
 Query on demand — do not dump full history at session start.
 
 - **Resume a project**: call `get_handoff` (`project`, `repo`, or `entity_id`). If `resolution.status` is `ambiguous` or `unmatched`, refine or ask the user rather than substituting another project.
+- **Natural-language recall & full user-input alignment**: call `recall` to retrieve relevant requirements, progress, failures, preferences, and indexed user inputs. When full turn-by-turn alignment is needed or requested, paginate `recall(project=..., mode="user_inputs")` chronologically and confirm once per `alignment_guidance`.
+- **Manage to-dos directly** (when granted `commitments:read` / `commitments:write`, no LLM required): use `list_todos`, `create_todo`, and `update_todo` to read, create, complete/reopen, or edit items shared with the Journal to-do list.
+- **Check received sessions during backfill**: pass the client's full session index via `client_sessions` to `list_agent_conversations` to find unsubmitted sessions; Locket's stored list alone cannot prove there are no new local sessions.
 - **Query facts across life and work**: call `query_facts` (`entity`, `entity_id`, `kind`, `with_entities`, `types`, `states`, `since`/`until`, `text`, `include_closed`, `limit`, `cursor`).
   - Check `resolution.status`: when `ambiguous`, ask the user using the returned candidate `attrs`/`aliases`/`last_fact`; when `unmatched`, never substitute a similar entity.
   - Note `state`: check `origin` and evidence even for `confirmed` facts because the organizer can also assign that state; `proposed` is unconfirmed; `disputed` has unresolved conflicting evidence.
@@ -88,7 +91,7 @@ When authorized by the user and sync policy, use one report with separate items 
 ## Never log
 
 - API keys, tokens, passwords, or URLs with embedded credentials;
-- Source code, file contents, complete chat logs, tool logs or verbatim Agent replies. For attachments include only name, purpose and outcome.
+- Source code, file contents, complete chat logs, tool logs or long verbatim Agent replies (moderately summarize over 500 characters). For attachments include only name, purpose and outcome.
 - Anything the user asked you not to record.
 
 ## Admin operations

@@ -3087,7 +3087,9 @@ class AdminService:
             "refresh_pending": self.store.summary_refresh_count(),
             "busy": bool(summarizer and summarizer.lock.locked())
             or bool(context_organizer and context_organizer.lock.locked()),
-            "enabled": bool(summarizer.chat) if summarizer else self.rt.cfg.llm.enabled or "summary" in self.rt.cfg.routes,
+            "enabled": bool((summarizer and summarizer.chat) or (context_organizer and context_organizer.chat))
+            if (summarizer or context_organizer)
+            else (self.rt.cfg.llm.enabled or "summary" in self.rt.cfg.routes or "organize" in self.rt.cfg.routes),
         }
 
     def reorganize_all(self, p: Principal, *, mode: str = "preserve_user") -> dict[str, Any]:
@@ -3132,39 +3134,111 @@ class AdminService:
         self.store.add_admin_log(p.name, f"rebuild_{tag}", f"backup={backup_dest.name}")
         return {"ok": True, "queued": True, "mode": mode, "backup": backup_dest.name, **mem_stats, **ctx_stats}
 
-    def organize_now(self, p: Principal) -> dict[str, Any]:
-        """不等定时任务,马上整理还没整理的转写,并更新今天的画像与工作项目。"""
+    def organize_now(self, p: Principal, *, scope: str = "all") -> dict[str, Any]:
+        """不等定时任务，立即整理指定范围（all、materials 或 transcripts）。"""
         from .timeutil import utcnow
 
         self._admin(p)
+        if scope not in ("all", "materials", "transcripts"):
+            raise InvalidInput("整理范围只能是 all、materials 或 transcripts")
+        summarizer = getattr(self.rt, "summarizer", None)
+        wo = getattr(self.rt, "work_organizer", None)
+        co = getattr(self.rt, "context_organizer", None)
+        now = utcnow()
+        result: dict[str, Any] = {"summaries": 0, "profile": 0, "recent_focus": 0}
+        if scope in ("all", "transcripts"):
+            if summarizer is None:
+                raise InvalidInput("立即整理只能在 serve 运行时进行，请使用在线服务的 HTTP MCP 接入")
+            if summarizer.chat is None:
+                raise InvalidInput("还没有配置记忆整理模型,请先在「记忆整理」页配置")
+            ingest = getattr(self.rt, "ingest", None)
+            if ingest is not None and ingest.pipeline.enabled:
+                ingest.pipeline.flush_upload_queue(force=True)
+                ingest.pipeline.drain(15.0)
+            result = summarizer.organize_now(now)
+            if result["summaries"] is None:
+                raise InvalidInput("调用记忆整理模型失败,请在「记忆整理」页发送测试消息检查")
+            if scope == "transcripts" and co is not None:
+                from .context.organizer import sync_voice_memories
+
+                sync_voice_memories(self.rt.service.context)
+                wake = getattr(self.rt.service.context, "wake_organizer", None)
+                if wake:
+                    wake()
+        if scope in ("all", "materials"):
+            if scope == "materials" and not (
+                (co is not None and co.chat is not None) or (wo is not None and wo.chat is not None)
+            ):
+                raise InvalidInput("还没有配置材料整理模型,请先在「记忆整理」页配置")
+            if wo is not None and wo.chat is not None:
+                work_res = wo.tick(now)
+                result["work_projects"] = work_res.get("organized")
+                result["merge_suggestions"] = work_res.get("suggestions")
+            if co is not None and co.chat is not None:
+                from .context.organizer import sync_voice_memories
+
+                if scope == "materials" and getattr(co, "probe_at", None):
+                    co.unpause()
+                sync_voice_memories(self.rt.service.context)
+                ctx_res = co.tick(now)
+                if scope == "materials" and ctx_res.get("busy"):
+                    raise InvalidInput("正在整理，请稍后重试")
+                result["context_materials"] = ctx_res.get("organized")
+                result["context_failed"] = ctx_res.get("failed")
+        self.store.add_admin_log(
+            p.name, "organize_now",
+            f"scope={scope} summaries={result.get('summaries')} profile={result.get('profile')}",
+        )
+        return {
+            "ok": True,
+            **result,
+            "scope": scope,
+            "pending": summarizer.pending() if summarizer else 0,
+            "materials_pending": self.store.pending_context_material_count(),
+        }
+
+    def reorganize_memory(self, p: Principal, memory_id: str) -> dict[str, Any]:
+        """重新整理单条录音摘要记忆对应的所有原始转写，必要时拆分为多条记忆。"""
+        from .timeutil import utcnow
+
+        self._admin(p)
+        raw_id = (memory_id or "").strip()
+        if not raw_id.startswith("m:") or not raw_id[2:].isdigit() or int(raw_id[2:]) <= 0:
+            raise InvalidInput("请提供有效的录音摘要记忆 ID")
+        mid = int(raw_id[2:])
         summarizer = getattr(self.rt, "summarizer", None)
         if summarizer is None:
             raise InvalidInput("立即整理只能在 serve 运行时进行，请使用在线服务的 HTTP MCP 接入")
         if summarizer.chat is None:
             raise InvalidInput("还没有配置记忆整理模型,请先在「记忆整理」页配置")
-        ingest = getattr(self.rt, "ingest", None)
-        if ingest is not None and ingest.pipeline.enabled:
-            ingest.pipeline.flush_upload_queue(force=True)
-            ingest.pipeline.drain(15.0)
-        now = utcnow()
-        result = summarizer.organize_now(now)
-        if result["summaries"] is None:
+        found = self.store.get_items([f"m:{mid}"])
+        existing = found[0] if found else None
+        if existing is None:
+            raise InvalidInput("没有找到这条记忆")
+        if existing.kind not in ("summary", "conversation"):
+            raise InvalidInput("仅支持重新整理录音摘要记忆")
+        res = summarizer.reorganize_memory(mid, utcnow(), editor=p.name)
+        if res == "busy":
+            raise InvalidInput("正在整理，请稍后重试")
+        if res == "not_found":
+            raise InvalidInput("没有找到这条记忆")
+        if res == "no_segments":
+            raise InvalidInput("这条记忆没有关联的原始录音转写，无法重新整理")
+        if res == "conflict":
+            raise InvalidInput("这条记忆的转写状态刚发生变化，请刷新后重试")
+        if res is None:
             raise InvalidInput("调用记忆整理模型失败,请在「记忆整理」页发送测试消息检查")
-        wo = getattr(self.rt, "work_organizer", None)
-        if wo is not None and wo.chat is not None:
-            work_res = wo.tick(now)
-            result["work_projects"] = work_res.get("organized")
-            result["merge_suggestions"] = work_res.get("suggestions")
-        co = getattr(self.rt, "context_organizer", None)
-        if co is not None and co.chat is not None:
-            from .context.organizer import sync_voice_memories
-
-            sync_voice_memories(self.rt.service.context)
-            ctx_res = co.tick(now)
-            result["context_materials"] = ctx_res.get("organized")
-            result["context_failed"] = ctx_res.get("failed")
-        self.store.add_admin_log(p.name, "organize_now", f"summaries={result['summaries']} profile={result['profile']}")
-        return {"ok": True, **result, "pending": summarizer.pending()}
+        wake = getattr(self.rt.service.context, "wake_organizer", None)
+        if wake:
+            wake()
+        self.store.add_admin_log(p.name, "reorganize_memory", f"id=m:{mid} count={len(res)}")
+        return {
+            "ok": True,
+            "memory_id": f"m:{mid}",
+            "memory_ids": [f"m:{x}" for x in res],
+            "count": len(res),
+            "split": len(res) > 1,
+        }
 
     # ---- 跨客户端工作项目与合并建议 ----
 

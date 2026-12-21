@@ -548,7 +548,8 @@ async def test_turn_reporting_and_memory_only_catchup(store: Store) -> None:
     async with Client(build_mcp(service, store.verify_token, stdio_token=token)) as client:
         policy = _payload(await client.call_tool("get_my_permissions", {"lang": "zh"}))
         assert policy["sync_policy"]["sync_on_turn"] and policy["sync_policy"]["sync_scheduled"]
-        assert all(k in policy["instructions"] for k in ("500", "200", "turn.id", "compressed", "建议本地"))
+        assert all(k in policy["instructions"] for k in ("500", "无需结构化压缩", "turn.id", "compressed", "建议本地"))
+        assert "200 字" not in policy["instructions"]
         actions = {a["type"]: a for a in policy["pending_actions"]}
         assert "configure_schedule" in actions
         assert "跳过用户已归档或删除的会话" in policy["instructions"]
@@ -562,14 +563,31 @@ async def test_turn_reporting_and_memory_only_catchup(store: Store) -> None:
         }))
         assert receipt["applied_sync_scheduled"]
         base = dict(report_kind="conversation", session_id="chat-a", session_title="发布计划")
-        turn = dict(source="original", id="m1", user="好" * 500, reply="结" * 200)
+        turn = dict(source="original", id="m1", user="好" * 500, reply="结" * 500)
         first = _payload(await client.call_tool("report", dict(base, turn=turn)))
         assert not first["duplicate"]
+        assert not first.get("warnings")
         retry = _payload(await client.call_tool("report", dict(base, turn=turn, occurred_at=T0.isoformat())))
         assert retry["duplicate"] and retry["material_id"] == first["material_id"]
         assert not _payload(await client.call_tool("report", dict(base, turn=turn, session_id="chat-b")))["duplicate"]
-        for invalid in (dict(turn, user="新消息"), dict(turn, id="m2", user="字" * 501),
-                        dict(turn, id="m3", reply="字" * 201), dict(turn, source="session"),
+        u501_res = await client.call_tool("report", dict(base, turn=dict(turn, id="m-u501", user="字" * 501)))
+        assert not u501_res.is_error
+        u501 = _payload(u501_res)
+        assert any(w["code"] == "turn_user_over_500" and "本次用户输入未压缩到500字以内" in w["message"]
+                   for w in u501.get("warnings", []))
+        r501_res = await client.call_tool("report", dict(base, turn=dict(turn, id="m-r501", reply="字" * 501)))
+        assert not r501_res.is_error
+        r501 = _payload(r501_res)
+        assert any(w["code"] == "turn_reply_over_500" and "本次Agent回复未压缩到500字以内" in w["message"]
+                   for w in r501.get("warnings", []))
+        both_1000_res = await client.call_tool(
+            "report", dict(base, turn=dict(turn, id="m-1000", user="字" * 1000, reply="答" * 1000)),
+        )
+        assert not both_1000_res.is_error
+        both_1000_codes = {w["code"] for w in _payload(both_1000_res).get("warnings", [])}
+        assert {"turn_user_over_500", "turn_reply_over_500"}.issubset(both_1000_codes)
+        for invalid in (dict(turn, user="新消息"), dict(turn, id="m2", user="字" * 1001),
+                        dict(turn, id="m3", reply="字" * 1001), dict(turn, source="session"),
                         dict(source="fake", user="无来源")):
             assert (await client.call_tool("report", dict(base, turn=invalid))).is_error
         assert (await client.call_tool("report", dict(base, turn=turn, text="重复"))).is_error

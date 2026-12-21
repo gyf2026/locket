@@ -4,7 +4,7 @@ import { useI18n } from "../i18n";
 import { apiPost } from "../lib/api";
 import type { LiveStatusState } from "../lib/useLiveStatus";
 
-export type OrganizeMode = "new" | "preserve_user" | "full";
+export type OrganizeMode = "new" | "materials" | "transcripts" | "preserve_user" | "full";
 
 export interface OrganizeController {
   /** 本地正在提交整理请求。 */
@@ -57,14 +57,24 @@ export function useOrganize(live: LiveStatusState, onDone?: () => void): Organiz
         recent_focus?: number | null;
         context_materials?: number | null;
         context_failed?: number | null;
-      }>("/api/admin/organize", {});
-      const count = res.summaries ?? 0;
-      const completed = [t("新增 {0} 条记忆", count)];
-      if (res.context_materials) completed.push(t("已整理 {0} 条材料", res.context_materials));
-      toast(completed.join(" · "));
-      if (res.context_failed) toast(t("{0} 条材料整理失败", res.context_failed), true);
-      if (res.profile === null || res.recent_focus === null) {
-        toast(t("模型未能完成画像或近期关注整理。已保留之前的结果。"), true);
+      }>("/api/admin/organize", mode === "materials" || mode === "transcripts" ? { scope: mode } : {});
+      if (mode === "materials") {
+        toast(t("已整理 {0} 条材料", res.context_materials ?? 0));
+        if (res.context_failed) toast(t("{0} 条材料整理失败", res.context_failed), true);
+      } else if (mode === "transcripts") {
+        toast(t("新增 {0} 条记忆", res.summaries ?? 0));
+        if (res.profile === null || res.recent_focus === null) {
+          toast(t("模型未能完成画像或近期关注整理。已保留之前的结果。"), true);
+        }
+      } else {
+        const count = res.summaries ?? 0;
+        const completed = [t("新增 {0} 条记忆", count)];
+        if (res.context_materials) completed.push(t("已整理 {0} 条材料", res.context_materials));
+        toast(completed.join(" · "));
+        if (res.context_failed) toast(t("{0} 条材料整理失败", res.context_failed), true);
+        if (res.profile === null || res.recent_focus === null) {
+          toast(t("模型未能完成画像或近期关注整理。已保留之前的结果。"), true);
+        }
       }
       onDone?.();
     } catch (err) {

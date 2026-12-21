@@ -9,6 +9,9 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 - **Breaking change**. Removed stock Xiaozhi activation codes, WebSocket conversations and device playback. The Locket ESP32 recorder still supports HTTP uploads. The flashing guide now includes an agent prompt and board-specific source examples.
 - Added single-use pairing links for custom recording clients. Redeem within ten minutes and keep the upload token on the client.
 - Paired phone and desktop browsers can reopen `/record` from a bookmark or return QR code. Forget the pairing locally or revoke access from the device list.
+- Recording organization and journal UI: split simultaneous multi-source recordings into separate scene cards (`sources` and `merge_previous`), reorganized **Organize progress** into 3 action cards with `scope`-aware organize triggers, and flattened recording card actions (**Smart correct**, single-card **Reorganize**, **Delete**).
+- Added bilingual AI Agent deployment guides (`docs/AGENT_DEPLOY.md`, `docs/AGENT_DEPLOY.zh-CN.md`) covering a recommended 3-stage flow, local `/api/admin/*` hot-configuration reference, and synced EN/ZH README, docs, and `skills/locket/SKILL.md`.
+- Updated MCP turn reporting limits: raised the recommended `turn.reply` limit to 500 characters (no structured compression needed up to 500 chars), accepted 501–1000 characters for `turn.user` (`source="original"`) and `turn.reply` with soft warnings (`turn_user_over_500` / `turn_reply_over_500`), and rejected values over 1000 characters.
 - Backend and bundled console release. Desktop recorder stays at 1.7.59.
 
 ## [1.7.59] - 2026-12-21

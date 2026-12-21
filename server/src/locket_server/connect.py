@@ -602,7 +602,7 @@ def _prompt_zh(
             lines.append("- 你拥有 `sensitive:write` 权限：涉及健康、财务、证件等隐私数据时，由你自行判断是否标记 `sensitivity='sensitive'` 上报。")
         else:
             lines.append("- 你没有 `sensitive:write` 权限，不要上报需要标为 `sensitive` 的隐私事实。")
-        lines.append("- 不要记录密钥、令牌、密码、代码或文档原文、Agent 回复原文、工具日志及我要求不记的内容。附件只记名称、用途和结论。")
+        lines.append("- 不要记录密钥、令牌、密码、代码或文档原文、超过 500 字的 Agent 回复原文（超过请适度摘要压缩）、工具日志及我要求不记的内容。附件只记名称、用途和结论。")
     elif can_read_any:
         lines.append("- 这个令牌对事实只读：不要尝试写入、修改或删除事实。")
 
@@ -759,7 +759,7 @@ def _prompt_en(
             lines.append("- You hold `sensitive:write`: decide when private/health/financial facts should be reported with `sensitivity='sensitive'`.")
         else:
             lines.append("- You do NOT hold `sensitive:write`: do not report sensitive facts.")
-        lines.append("- Never log secrets, tokens, passwords, source code, document contents, verbatim Agent replies, tool logs, or anything I asked you not to record. For attachments keep only names, purpose and conclusions.")
+        lines.append("- Never log secrets, tokens, passwords, source code, document contents, long verbatim Agent replies (moderately summarize over 500 characters), tool logs, or anything I asked you not to record. For attachments keep only names, purpose and conclusions.")
     elif can_read_any:
         lines.append("- This token is read-only for facts: don't try to write, edit or delete facts.")
 

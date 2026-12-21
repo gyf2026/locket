@@ -355,6 +355,53 @@ def test_multi_scene_items_split_within_single_window(store: Store) -> None:
     assert int(store.get_job("summarize").cursor) >= s4
 
 
+def test_overlapping_sources_with_different_scenes_split_by_source(store: Store) -> None:
+    mac = store.ensure_source("macos", "device")
+    esp = store.ensure_source("xiaozhi", "device")
+    m1 = store.add_segment(mac, None, NOW - timedelta(minutes=30), NOW - timedelta(minutes=29), "zh", "16 号发起付款", speaker="other")
+    e1 = store.add_segment(esp, None, NOW - timedelta(minutes=29), NOW - timedelta(minutes=28), "zh", "丰雅快吃饭", speaker="other")
+    m2 = store.add_segment(mac, None, NOW - timedelta(minutes=28), NOW - timedelta(minutes=27), "zh", "单价按 1 填", speaker="me")
+    e2 = store.add_segment(esp, None, NOW - timedelta(minutes=27), NOW - timedelta(minutes=26), "zh", "作业 143 写成 134 了", speaker="me")
+    reply = {"items": [
+        {"sources": ["macos"], "title": "财务付款沟通", "summary": "确认付款和填报口径。",
+         "polished_transcript": [{"speaker": "我", "start_line": 3, "end_line": 3, "text": "单价按 1 填。"}]},
+        {"sources": ["xiaozhi"], "start_line": 2, "end_line": 4, "title": "晚饭与作业", "summary": "家里吃饭并检查作业。"},
+    ]}
+    chat = FakeChatClient([json.dumps(reply, ensure_ascii=False)])
+    assert Summarizer(store, chat, SH).run_summary(NOW) == 2
+    assert "sources" in chat.requests[0]["messages"][0]["content"]
+    by_title = {m.title: m for m in store.memories()}
+    assert [int(i.id[2:]) for i in store.summary_transcript(by_title["财务付款沟通"].id)] == [m1, m2]
+    assert [int(i.id[2:]) for i in store.summary_transcript(by_title["晚饭与作业"].id)] == [e1, e2]
+    polished = by_title["财务付款沟通"].details["polished_transcript"]
+    assert polished[0]["segment_ids"] == [f"s:{m2}"]
+
+
+def test_overlapping_source_item_can_continue_previous_scene(store: Store) -> None:
+    mac = store.ensure_source("macos", "device")
+    esp = store.ensure_source("xiaozhi", "device")
+    store.add_segment(esp, None, NOW - timedelta(minutes=60), NOW - timedelta(minutes=59), "zh", "丰雅先洗手吃饭", speaker="other")
+    store.add_segment(esp, None, NOW - timedelta(minutes=59), NOW - timedelta(minutes=58), "zh", "好的我去洗手", speaker="me")
+    chat = FakeChatClient([
+        json.dumps({"title": "晚饭", "summary": "准备吃饭。"}, ensure_ascii=False),
+        json.dumps({"items": [
+            {"sources": ["xiaozhi"], "merge_previous": True, "title": "晚饭与作业", "summary": "吃饭后检查作业。"},
+            {"sources": ["macos"], "title": "财务付款沟通", "summary": "确认付款口径。"},
+        ]}, ensure_ascii=False),
+    ])
+    summarizer = Summarizer(store, chat, SH)
+    assert summarizer.run_summary(NOW - timedelta(minutes=50)) == 1
+    first = store.memories()[0]
+    store.add_segment(mac, None, NOW - timedelta(minutes=30), NOW - timedelta(minutes=29), "zh", "16 号发起付款", speaker="other")
+    store.add_segment(esp, None, NOW - timedelta(minutes=29), NOW - timedelta(minutes=28), "zh", "作业写错了", speaker="me")
+    store.add_segment(mac, None, NOW - timedelta(minutes=28), NOW - timedelta(minutes=27), "zh", "单价按 1 填", speaker="me")
+    store.add_segment(esp, None, NOW - timedelta(minutes=27), NOW - timedelta(minutes=26), "zh", "我改一下", speaker="other")
+    assert summarizer.run_summary(NOW) == 2
+    mems = {m.id: m for m in store.memories()}
+    assert len(mems) == 2 and mems[first.id].title == "晚饭与作业"
+    assert len(store.summary_transcript(first.id)) == 4
+
+
 def test_personal_tasks_require_matching_speaker_evidence(store: Store) -> None:
     seg(store, "我来参加联调", 30, "me")
     seg(store, "我来建仓库，安排业务侧排查问题", 29, "other")

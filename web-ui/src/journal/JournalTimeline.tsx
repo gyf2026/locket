@@ -351,6 +351,7 @@ export function JournalTimeline({ view, params, refreshSignal, onInspect, onOpen
           transcriptLabel={recordingMode ? t("整理后文字记录") : undefined}
           onSourceClick={recordingMode ? (name) => setFilters({ source: name }) : undefined}
           onTagClick={(key, value) => setFilters({ [key]: value })}
+          onReorganized={() => setAttempt((n) => n + 1)}
           onDeleted={() => {
             setPage((previous) => previous ? { ...previous, items: previous.items.filter((entry) => entry.memory?.id !== item.id && entry.id !== item.id) } : previous);
             setAttempt((n) => n + 1);

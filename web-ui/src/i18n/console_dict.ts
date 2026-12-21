@@ -28,7 +28,7 @@ export const CONSOLE_UI: Record<string, string> = {
   "可能需要时间，材料较多时会分批整理": "This may take time. Large collections are processed in batches.",
   "保存时可选择是否重新整理历史材料。": "When saving, you can choose to reorganize past materials.",
   "规则已保存，已安排分批整理历史材料": "Rules saved. Past materials scheduled for processing in batches.",
-  "每轮用户输入不超过 500 字时上报原文，超过时分项整理。Agent 回复概括到 200 字以内。历史原文不可用时只报可追溯的摘要。": "Report user messages verbatim up to 500 characters and structure longer ones. Summarize Agent replies in up to 200 characters. Use available summaries for gaps in history.",
+  "每轮用户输入不超过 500 字时上报原文，超过时分项整理。Agent 回复不超过 500 字无需压缩，超过时适度摘要到 500 字以内。历史原文不可用时只报可追溯的摘要。": "Report user messages verbatim up to 500 characters and structure longer ones. Keep Agent replies up to 500 characters without structured compression and moderately summarize longer ones within 500 characters. Use available summaries for gaps in history.",
   "仅上报": "Report only",
   "仅查询": "Query only",
   "双向读写": "Read and write",

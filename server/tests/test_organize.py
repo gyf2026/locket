@@ -157,3 +157,170 @@ def test_web_model_rules_save_hot_apply_and_reset(monkeypatch: pytest.MonkeyPatc
         assert "仓库新规则。" in rt.summarizer._summary_prompt(False)
     finally:
         rt.store.close()
+
+
+def test_organize_now_scoped_materials_transcripts_and_invalid() -> None:
+    rt = runtime(AlwaysReply())
+    try:
+        from locket_server.context.organizer import ContextOrganizer
+        from test_context_organizer import A, FakeChat
+
+        rt.context_organizer = ContextOrganizer(rt.service.context, FakeChat({"items": []}))
+        rt.service.context.report(A, text="一条待整理材料")
+        add_recent_segment(rt, "一段待整理录音")
+
+        c = TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 1))
+        h = {"X-Locket-Admin": "1"}
+        assert c.post("/api/admin/organize", json={"scope": "invalid"}, headers=h).status_code == 400
+
+        r_mat = c.post("/api/admin/organize", json={"scope": "materials"}, headers=h)
+        assert r_mat.status_code == 200
+        body_mat = r_mat.json()
+        assert body_mat["scope"] == "materials"
+        assert body_mat["context_materials"] == 1
+        assert body_mat["summaries"] == 0
+        assert body_mat["pending"] == 1
+        assert body_mat["materials_pending"] == 0
+
+        r_tr = c.post("/api/admin/organize", json={"scope": "transcripts"}, headers=h)
+        assert r_tr.status_code == 200
+        body_tr = r_tr.json()
+        assert body_tr["scope"] == "transcripts"
+        assert body_tr["summaries"] == 1
+        assert body_tr["pending"] == 0
+    finally:
+        rt.store.close()
+
+
+def test_reorganize_memory_splits_multi_device_and_preserves_history() -> None:
+    class SplitChat(FakeChatClient):
+        def chat(self, messages, tools=None):  # noqa: ANN001, ANN201
+            self.requests.append({"messages": messages})
+            system = messages[0]["content"] if messages else ""
+            if "画像" in system:
+                return ChatReply("- 测试画像")
+            if "单条录音记忆重新整理" in system:
+                return ChatReply(json.dumps({
+                    "items": [
+                        {
+                            "sources": ["macos"],
+                            "start_line": 1,
+                            "end_line": 2,
+                            "title": "财务沟通",
+                            "summary": "在电脑端沟通工程数据上传",
+                            "topics": ["工作"],
+                            "people": [],
+                            "keywords": ["财务"],
+                            "scene": "工作交流",
+                        },
+                        {
+                            "sources": ["xiaozhi-1"],
+                            "start_line": 2,
+                            "end_line": 3,
+                            "title": "晚间家庭",
+                            "summary": "在家检查作业",
+                            "topics": ["家庭"],
+                            "people": [],
+                            "keywords": ["作业"],
+                            "scene": "家庭",
+                        },
+                    ],
+                }, ensure_ascii=False))
+            return ChatReply(json.dumps({
+                "title": "混合片段",
+                "summary": "混合了工作和家庭",
+                "topics": ["混合"],
+                "people": [],
+                "keywords": ["混合"],
+                "scene": "工作交流",
+            }, ensure_ascii=False))
+
+    rt = runtime(SplitChat())
+    try:
+        now = utcnow()
+        mac = rt.store.ensure_source("macos", "device")
+        esp = rt.store.ensure_source("xiaozhi-1", "device")
+        rt.store.add_segment(mac, None, now - timedelta(minutes=20), now - timedelta(minutes=19), "zh", "只上传工程数据", "me")
+        rt.store.add_segment(esp, None, now - timedelta(minutes=18), now - timedelta(minutes=17), "zh", "检查数学作业", "other")
+        rt.store.add_segment(mac, None, now - timedelta(minutes=16), now - timedelta(minutes=15), "zh", "费用填正数", "me")
+        assert rt.summarizer.organize_now(now)["summaries"] == 1
+        orig = rt.store.memories(kinds=["summary", "conversation"], limit=5)[0]
+
+        c = TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 1))
+        h = {"X-Locket-Admin": "1"}
+        r = c.post("/api/admin/memories/reorganize", json={"id": orig.id}, headers=h)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True
+        assert body["split"] is True
+        assert body["count"] == 2
+        assert body["memory_ids"][0] == orig.id
+        assert len(body["memory_ids"]) == 2
+        assert rt.store._query("PRAGMA foreign_key_check") == []
+
+        m1_id = int(body["memory_ids"][0][2:])
+        m2_id = int(body["memory_ids"][1][2:])
+        s1 = {int(x[0]) for x in rt.store._query("SELECT segment_id FROM summary_segments WHERE memory_id = ?", (m1_id,))}
+        s2 = {int(x[0]) for x in rt.store._query("SELECT segment_id FROM summary_segments WHERE memory_id = ?", (m2_id,))}
+        assert s1 and s2 and s1.isdisjoint(s2)
+
+        src1 = {str(x[0]) for x in rt.store._query(
+            "SELECT src.name FROM memory_sources ms JOIN sources src ON src.id = ms.source_id WHERE ms.memory_id = ?",
+            (m1_id,),
+        )}
+        src2 = {str(x[0]) for x in rt.store._query(
+            "SELECT src.name FROM memory_sources ms JOIN sources src ON src.id = ms.source_id WHERE ms.memory_id = ?",
+            (m2_id,),
+        )}
+        assert src1 == {"macos"}
+        assert src2 == {"xiaozhi-1"}
+
+        mat1 = {int(x[0]) for x in rt.store._query(
+            f"SELECT DISTINCT material_id FROM ctx_voice_segments WHERE segment_id IN ({','.join('?' * len(s1))})",
+            tuple(s1),
+        )}
+        mat2 = {int(x[0]) for x in rt.store._query(
+            f"SELECT DISTINCT material_id FROM ctx_voice_segments WHERE segment_id IN ({','.join('?' * len(s2))})",
+            tuple(s2),
+        )}
+        assert mat1 and mat2 and mat1.isdisjoint(mat2)
+
+        history = rt.store.memory_history(orig.id)
+        assert len(history) == 1
+        assert "混合" in (history[0]["before"]["title"] or "")
+    finally:
+        rt.store.close()
+
+
+def test_reorganize_memory_single_edited_and_errors() -> None:
+    rt = runtime(AlwaysReply())
+    try:
+        add_recent_segment(rt, "周五之前把外壳定下来")
+        assert rt.admin is not None
+        assert rt.admin.organize_now(OWNER)["summaries"] == 1
+        orig = rt.store.memories(kinds=["summary", "conversation"], limit=5)[0]
+        rt.store.update_memory(orig.id, "owner", "手动编辑", text="旧的手动摘要")
+        note = rt.service.create_note(OWNER, "独立手记", kind="observation")
+
+        c = TestClient(create_app(rt), base_url="http://localhost:8765", client=("127.0.0.1", 1))
+        h = {"X-Locket-Admin": "1"}
+        assert c.post("/api/admin/memories/reorganize", json={"id": "bad"}, headers=h).status_code == 400
+        assert c.post("/api/admin/memories/reorganize", json={"id": "m:99999"}, headers=h).status_code == 400
+        assert c.post("/api/admin/memories/reorganize", json={"id": note["id"]}, headers=h).status_code == 400
+
+        remote_client = TestClient(create_app(rt), base_url="http://example.com", client=("203.0.113.10", 1))
+        assert remote_client.post("/api/admin/memories/reorganize", json={"id": orig.id}, headers=h).status_code in (401, 403)
+
+        with rt.summarizer.lock:
+            assert c.post("/api/admin/memories/reorganize", json={"id": orig.id}, headers=h).status_code == 400
+
+        r = c.post("/api/admin/memories/reorganize", json={"id": orig.id}, headers=h)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["split"] is False and body["count"] == 1
+        updated = rt.store.get_items([orig.id])[0]
+        assert updated.edited_at is None and updated.edited_by is None
+        assert "吊坠外壳" in updated.text
+        assert len(rt.store.memory_history(orig.id)) >= 2
+    finally:
+        rt.store.close()

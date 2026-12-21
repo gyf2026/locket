@@ -21,6 +21,8 @@ export function OrganizeProgress({ live, organize }: {
   const preserveLabel = t("重建记忆库（保留手动修改和确认内容）");
   const fullLabel = t("完全重建（重新对原始材料做完整重建）");
   const pending = Boolean(org && (org.pending || org.materials_pending || org.refresh_pending));
+  const materialsPending = Boolean(org && (org.materials_pending ?? 0) > 0);
+  const transcriptsPending = Boolean(org && org.pending > 0);
   const status = !org ? t("正在获取整理进度…")
     : !org.enabled ? t("先配置记忆整理模型")
     : org.materials_paused ? t("材料整理模型暂时不可用，{0} 条材料等待整理。恢复后会自动继续。", org.materials_pending ?? 0)
@@ -52,18 +54,40 @@ export function OrganizeProgress({ live, organize }: {
         {status}
       </span>}>
         {org && <div className="space-y-3">
-          <dl className="my-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-            {[
-              [t("待整理材料（条）"), org.materials_pending ?? "—"],
-              [t("待整理转写（句）"), org.pending],
-              [t("待重整记忆（条）"), org.refresh_pending],
-            ].map(([label, value]) => (
-              <div key={label} className="flex items-center justify-between gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 sm:block">
-                <dt className="text-sm text-[var(--text-muted)]">{label}</dt>
-                <dd className="m-0 text-2xl font-semibold tabular-nums">{value}</dd>
+          <div className="my-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="flex flex-col justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
+              <div>
+                <div className="text-sm text-[var(--text-muted)]">{t("待整理材料（条）")}</div>
+                <div className="mt-1 text-2xl font-semibold tabular-nums">{org.materials_pending ?? "—"}</div>
               </div>
-            ))}
-          </dl>
+              <Button variant="primary" size="sm" className="w-full" disabled={organize.disabled || !materialsPending} onClick={() => void organize.run("materials")}>
+                {t("立即整理新材料")}
+              </Button>
+            </div>
+            <div className="flex flex-col justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
+              <div>
+                <div className="text-sm text-[var(--text-muted)]">{t("待整理转写（句）")}</div>
+                <div className="mt-1 text-2xl font-semibold tabular-nums">{org.pending}</div>
+              </div>
+              <Button variant="primary" size="sm" className="w-full" disabled={organize.disabled || !transcriptsPending} onClick={() => void organize.run("transcripts")}>
+                {t("立即整理")}
+              </Button>
+            </div>
+            <div className="flex flex-col justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
+              <div>
+                <div className="text-sm text-[var(--text-muted)]">{t("待重整记忆（条）")}</div>
+                <div className="mt-1 text-2xl font-semibold tabular-nums">{org.refresh_pending}</div>
+              </div>
+              <div className="flex flex-col gap-2">
+                <Button size="sm" className="w-full whitespace-normal text-center leading-snug" disabled={organize.disabled} onClick={() => void rebuildPreserve()}>
+                  {preserveLabel}
+                </Button>
+                <Button variant="danger" size="sm" className="w-full whitespace-normal text-center leading-snug" disabled={organize.disabled} onClick={() => void rebuildFull()}>
+                  {fullLabel}
+                </Button>
+              </div>
+            </div>
+          </div>
           {org.last_success_at && <div className="text-sm text-[var(--text-muted)]">{t("上次成功整理转写")} · {fmtTime(org.last_success_at, lang)}</div>}
           {org.error && (
             <Banner tone="bad">
@@ -81,11 +105,6 @@ export function OrganizeProgress({ live, organize }: {
           </Banner>
         )}
       </Card>
-      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-        <Button variant="primary" disabled={organize.disabled || !pending} onClick={() => void organize.run("new")}>{t("立即整理新材料")}</Button>
-        <Button disabled={organize.disabled} onClick={() => void rebuildPreserve()}>{preserveLabel}</Button>
-        <Button variant="danger" disabled={organize.disabled} onClick={() => void rebuildFull()}>{fullLabel}</Button>
-      </div>
     </div>
   );
 }

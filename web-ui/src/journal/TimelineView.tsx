@@ -1123,6 +1123,7 @@ export function TimelineView({
                 setSelectedMemIds((prev) => ({ ...prev, [id]: checked }))
               }
               onInspect={onInspect}
+              onReorganized={() => { void loadDay(true); void live.refreshNow(); }}
               onDeleted={handleDeletedMemory}
             />
           ))}

@@ -11,7 +11,7 @@
 
 [安装服务](#后端一键安装脚本)后即可[接入 Agent](#接入-agentmcp)。不需要录音客户端、麦克风或专用设备。需要记录对话时，再选择[桌面录音](#可选的桌面录音客户端)、浏览器、已有音频文件或兼容设备。
 
-[English](README.md) · [场景与功能](docs/CAPABILITIES.zh-CN.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [接口契约](docs/API_CONTRACT.md) · [术语表](docs/GLOSSARY.md) · [更新日志](CHANGELOG.md)
+[English](README.md) · [Agent 自动部署](docs/AGENT_DEPLOY.zh-CN.md) · [场景与功能](docs/CAPABILITIES.zh-CN.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [接口契约](docs/API_CONTRACT.md) · [术语表](docs/GLOSSARY.md) · [更新日志](CHANGELOG.md)
 
 ### 先试一次跨助手交接
 
@@ -25,7 +25,7 @@
 | 回看录音 | 「录音来源」查看逐句转写 | 转写需独立配置语音识别和说话人处理，生成摘要需摘要模型 |
 | 问记忆 | 顶部「问记忆」 | 需问答模型，仍可浏览时间线 |
 
-**部署 Agent** 可按[首次配置](#首次配置)检查服务。**管理 Agent** 可按[管理指引](skills/locket-admin/SKILL.md)检查缺少的模型。只想使用记忆的助手看[普通接入指引](skills/locket/SKILL.md)。
+**部署 Agent** 可参考[三阶段自动部署指引](docs/AGENT_DEPLOY.zh-CN.md)（按用户要求灵活调整）。**管理 Agent** 可按[管理指引](skills/locket-admin/SKILL.md)检查缺少的模型与运行状态。只想使用记忆的助手看[普通接入指引](skills/locket/SKILL.md)。
 
 | 首次配置 | 一天的记忆 |
 |---|---|
@@ -46,8 +46,8 @@
 | **运行平台与部署** | **macOS**（Apple Silicon / Intel 原生）、**Windows 11**（原生后台任务，无终端弹窗）、**Linux**（systemd 用户服务）、**Docker**（三平台通用容器部署） |
 | **正式发版与在线更新** | GitHub Releases（`v1.0.0` 起）。原生部署支持控制台顶栏与「系统」页**一键检查并更新**（SHA-256 校验、升级前备份与回退快照，保留 `data/`、`locket.toml`、`.env`、`.venv/` 与本地模型，支持配置镜像前缀）；Docker 部署在界面提示对应 `docker compose` 升级命令 |
 | **音频输入源** | 电脑麦克风（`sources.mic.auto_start` 默认关闭，按需开启）、手机浏览器（HTTPS 二维码扫码录音）、通用录音 HTTP 上传、ESP32-S3 方盒固件、自定义 PCM WebSocket（`/ws/audio`）、离线音频文件导入；支持多端并发收音、**分输入源单独暂停**与**重叠语音自动去重合并**（`heard_by`） |
-| **语音识别与声纹** | 转写场景自动准备本地 ASR 和声纹处理。支持 **SenseVoiceSmall-int8**（中/粤/英/日/韩自动识别）或 **Faster Whisper** 多语种模型，也支持用户明确确认后的云端 ASR；本地 **CAM++** 声纹识别支持通用样本与设备专用样本 |
-| **模型与检索** | 支持本地或云端兼容模型，按任务指定端点。关键词检索可独立使用，语义检索可用推荐编码器或兼容的本地 ONNX 目录。 |
+| **语音识别与声纹** | 转写场景自动准备本地 ASR 和声纹处理。支持 **SenseVoiceSmall-int8**（中/粤/英/日/韩自动识别）、**Faster Whisper** 及可选本地模型（**Paraformer**、**FunASR Nano**、**FireRedASR**），也支持用户明确确认后的云端 ASR；接入多人切分（`pyannote-segmentation-3.0`）与本地 **CAM++** 声纹（另可选 **ERes2NetV2** / **WeSpeaker ResNet34-LM**），支持通用样本与设备专用样本 |
+| **模型与检索** | 支持本地或云端兼容模型，按任务指定端点（`ask`、`summary`、`organize`、`dimensions`、`insights`）及可选备用模型。关键词检索可独立使用，语义检索可用推荐编码器或兼容的本地 ONNX 目录。 |
 | **MCP 客户端适配** | 内置一键接入向导：**Kiro、Claude Code、Cursor、VS Code、Codex、Antigravity、WorkBuddy、豆包工作台、小豆（Xiaodou）、Muse、OpenClaw、DeepSeek Harness、Hermes、Windsurf、Trae、Gemini CLI、Cherry Studio**，以及**通用 Streamable HTTP / stdio** 标准配置说明 |
 | **跨客户端同步与治理** | 5 类信息读写细粒度权限 + `delete:own` / `admin` + `delete:any`；项目指纹归一、严禁未来时间的事件时间重放；服务端入库前密钥/源码片段自动脱敏；控制台下发**全局规则 / 单 Agent 提示词 / 同步策略**并通过 `_locket_update` 自动发现；**按需读取**，具有 `sync:initial` 或 `admin` 的接入支持首次基线同步 |
 
@@ -57,7 +57,7 @@
 - **控制数据流向**。语音可在服务端本地转写，录音默认保留 24 小时，已保存或转写失败等片段例外。云端转写、整理和语音合成需分别确认。使用远程服务时，上传的录音会离开采集端。
 - **接入策略更新**。每个 Agent 使用独立令牌。控制台修改规则、提示词或同步策略后，服务端通过 `_locket_update` 通知接入方。客户端可核对 `policy_version` 与 `pending_actions`，无需重建接入。
 - **首次接入按需读取**。普通 Agent 只查询当前任务需要的数据。有可上报数据类别写权限的接入会收到单独的待办，一次性补报时间窗内已完成且未上报的本地事项（默认最近 30 天）。首次基线可授予 `sync:initial`，完成确认后自动收回，原有 `admin` 仍兼容。
-- **跨客户端接续项目**。`get_handoff` 可按仓库指纹解析项目，读取过程无需调用大模型。在控制台逐条核对要求后，交接会区分当前要求和待核对记录。重试曾失败的方案前，先检查适用条件。详见[交接字段](docs/API_CONTRACT.md#开发项目交接)。
+- **跨客户端接续项目**。`get_handoff` 可按仓库指纹解析项目，读取过程无需调用大模型。整理阶段会按明确表达时间自动收敛同主题要求，无需在网页逐条核对；需要全面对齐历史对话时，Agent 可用 `recall(mode="user_inputs")` 按时间分页回看并在对话中一次性向用户确认。重试曾失败的方案前，先检查适用条件。详见[交接字段](docs/API_CONTRACT.md#开发项目交接)。
 - **材料、事实与依据**。普通上报先进入待整理队列，项目受限接入提交的有效结构化条目直接形成提议。通过来源和证据核对事实，区分模型整理结果和本人确认。详见[跨 Agent 上下文](docs/API_CONTRACT.md#上报与取证)。
 - **按需启用输入和输出**。转写自动区分说话人。未登记或未匹配姓名时按录音标为「说话人1」「说话人2」等。录音、目录元数据处理和语音讲述可以分别选择。讲述默认关闭，录音设备配对不会启用语音回答。
 
@@ -74,10 +74,11 @@
   - 删除权限两级分离：`delete:own`（仅删当前令牌创建的记录）与 `admin` + `delete:any`（确认后删除任意来源）。
   - 服务端会在写入入库前自动拦截并脱敏常见 Token、API Key、带凭证 URL、私钥与长代码块。
 - **MCP 工具、资源与提示词清单**：
-  - **上下文与政策发现**：`get_my_permissions`、`get_status`、`list_sources`、`ack_sync_status`；MCP Resources `locket://instructions/{lang}`、`locket://policy/{lang}`；MCP Prompt `locket_rules`。
-  - **跨 Agent 上下文、取证与治理**：`report`、`query_facts`、`resolve_entity`、`get_evidence`、`get_handoff`、`list_changes`、`confirm_fact`（需 `review:manage` 或 `admin`）、`update_fact`、`delete_fact`、`search_transcript`、`get_conversation`。
-  - **管理工具**覆盖设置、整理规则、设备、单条失败材料、记忆版本、待办和 Agent 授权。可用工具取决于接入当前拥有的权限。令牌轮换与吊销仅限接入创建者或 owner。
-- **档案跨平台导入与导出**：在「系统 → 导入与导出」可按模块或日期导出 UTF-8 JSON 档案，在 macOS、Windows 与 Linux 之间迁移记忆、声纹样本和系统配置（不含目录事件、密钥、令牌和原始录音）。
+  - **上下文与政策发现**：`get_my_permissions`、`get_status`、`list_sources`、`ack_sync_status`、`list_agent_conversations`；MCP Resources `locket://instructions/{lang}`、`locket://policy/{lang}`；MCP Prompt `locket_rules`。
+  - **跨 Agent 上下文、待办、取证与治理**：`report`、`recall`（含 `mode="user_inputs"`）、`query_facts`、`resolve_entity`、`get_evidence`、`get_handoff`、`list_changes`、`list_todos`、`create_todo`、`update_todo`、`confirm_fact`（需 `review:manage` 或 `admin`）、`update_fact`、`delete_fact`、`search_transcript`、`get_conversation`。
+  - **参考资料、证据关联与主动洞察**：`list_input_events`、`read_input_original`、`submit_reference`、`link_evidence`、`list_linked_evidence`、`get_insights`、`submit_insight`、`respond_insight`。
+  - **管理工具**覆盖设置、整理规则、设备、单条失败材料、记忆版本、待办、记忆重建（`rebuild_memory`，须 `confirm=true`）和 Agent 授权。可用工具取决于接入当前拥有的权限。令牌轮换与吊销仅限接入创建者或 owner。
+- **档案跨平台导入与导出**：在「系统与数据 → 导入与导出」可按模块或日期导出 UTF-8 JSON 档案，在 macOS、Windows 与 Linux 之间迁移记忆、声纹样本和系统配置（不含目录事件、密钥、令牌和原始录音）。
 
 ### 把参考资料交给下一个助手
 
@@ -91,6 +92,23 @@
 助手可以在项目交接时核对获准的关联证据，也能查询临期承诺、偏好与冲突等线索。洞察可供核对，执行外部操作仍需用户授权。详见[上报与取证](docs/API_CONTRACT.md#上报与取证)。目前不支持看图问答、图片语义检索或实时拍摄。
 
 ## 快速开始（不需要硬件）
+
+### 由 AI Agent 自动部署（推荐自动化场景）
+
+把本仓库和 [`docs/AGENT_DEPLOY.zh-CN.md`](docs/AGENT_DEPLOY.zh-CN.md)（[English](docs/AGENT_DEPLOY.md)）交给有终端操作权限的 AI Agent，可参考以下**三阶段部署指引**（非硬性要求，以用户明确指令为准）：
+
+1. **全自动部署并验收后端**：以非交互方式安装并启动服务，用 `/api/status`、`locket status --json`、`locket doctor --json` 做机器可读校验。
+2. **询问是否安装桌面录音客户端**：在 macOS / Windows 上询问是否运行官方脚本（`install-recorder.sh` / `install-recorder.ps1`）安装 Locket Recorder。
+3. **询问配置方式**：由你自行打开网页控制台（`http://localhost:8765/`）配置，或由 Agent 通过本机 `/api/admin/*` 接口或 CLI 交互式引导完成配置（敏感或高影响操作经你明确确认后均可由 Agent 代劳）。
+
+全程交互中，Agent 均会使用你当前使用的语言进行汇报和询问。
+
+macOS / Linux 非交互式后端部署命令：
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install.sh | LOCKET_DEFAULTS=1 LOCKET_NO_START=1 sh
+"$HOME/.local/bin/locket" service install && "$HOME/.local/bin/locket" service start
+```
 
 ### 各平台使用方式
 
@@ -141,11 +159,7 @@ curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-
 
 ### 后端一键安装脚本
 
-Windows 和 macOS 录音客户端用户可[先更新客户端，再重装客户端管理的旧后端](docs/REINSTALL-1.7.1.md)。确认清除前请另行备份。
-
 从 v1.7.13 起，录音客户端读取最新联合版清单。客户端安装后端和后端在线更新读取独立的[后端版本文件](https://raw.githubusercontent.com/gyf2026/locket-memory/updates/backend.json)，入口不可达时再查询发行列表。常规检查无需 GitHub Token，也不占用 REST API 额度。
-
-**从 v1.6.4 更新需要重新配置。请跳过旧控制台的增量更新，按[全新安装说明](docs/REINSTALL-1.7.0.md)保留旧目录并重装。**
 
 适用于独立服务器、Linux 桌面或需要用命令行安装的场景。
 
@@ -215,7 +229,7 @@ uv run --no-sync locket serve
 
 以上命令安装核心服务。需要会议转写时，在 `server` 目录运行 `uv run --no-sync locket features --scenes agent meetings --install`，重启服务后选择本地模型或配置云端转写。电脑麦克风另加 `--enable mic`，Linux 还需安装 `libportaudio2`。加 `--semantic-runtime` 可安装语义检索运行库。这条 CLI 安装命令只准备运行库。可在控制台应用推荐配置补齐模型。
 
-语音讲述默认关闭。在「模型与处理 → 检索与播报 → 终端语音讲述」启用控制台朗读。电脑朗读可独立使用，录音、声纹和设备配对都不会开启讲述。用 `uv run --no-sync locket features` 查看当前选择，详见[组件与模型路由](docs/API_CONTRACT.md#功能组合与模型路由)。
+语音讲述默认关闭。在「功能设置 → 终端接入管理 → 播报设置」启用控制台朗读。电脑朗读可独立使用，录音、声纹和设备配对都不会开启讲述。用 `uv run --no-sync locket features` 查看当前选择，详见[组件与模型路由](docs/API_CONTRACT.md#功能组合与模型路由)。
 
 ### 首次配置
 
@@ -245,8 +259,9 @@ uv run --no-sync locket serve
 - **一键更新（原生 Windows / macOS / Linux）**：检测到新版本后，控制台右上角显示 `vX.Y.Z 可更新` 提示；在「系统与数据 → 系统维护」可查看更新日志并一键升级。更新器会校验发行包并在替换程序文件前备份数据库，保留用户数据、配置与本地模型。下载中断后可续传，替换文件前可取消，也可用保留的快照回退到最近版本。
 - 重启后会复查版本、数据库和控制台及录音页引用的资源。Windows 和 macOS 脚本安装的后端会在复查通过后尝试补建缺失的桌面入口，保留已有快捷方式。
 - 旧版 Windows 更新后如果控制台打不开，请先用原安装账户从桌面 Locket 启动，或在任务计划程序里运行已有的 Locket 任务。如果日志显示网页文件拒绝访问，请参阅[旧版 Windows 恢复说明](docs/REINSTALL-1.7.9.md)。
-- **镜像与关闭开关**：支持在「系统」页（或 `[updates]` 配置段）填写 GitHub 下载镜像前缀，也可关闭自动检查。
+- **镜像与关闭开关**：支持在「系统与数据 → 系统维护」页（或 `[updates]` 配置段）填写 GitHub 下载镜像前缀，也可关闭自动检查。
 - **Docker 实例**。使用预构建镜像时拉取对应镜像并重建服务。使用本仓库的 Compose 文件时，更新检出的代码后运行 `docker compose up -d --build`。
+- **旧版迁移提示（v1.6.4 / 早期托管安装）**：从 v1.6.4 升级需按[全新安装说明](docs/REINSTALL-1.7.0.md)保留旧目录并重装；Windows 和 macOS 录音客户端用户可[先更新客户端，再重装客户端管理的旧后端](docs/REINSTALL-1.7.1.md)。确认清除前请另行备份。
 
 ## 接入 Agent（MCP）
 
@@ -254,20 +269,20 @@ uv run --no-sync locket serve
 
 ### 一键接入与通用配置
 
-在管理后台 **「Agent 与令牌」** 页选择客户端并点击「创建并接入」，Locket 会自动生成独立令牌、客户端专属配置与对应权限的推荐提示词：
+在管理后台 **「功能设置 → Agent 接入管理」** 页选择客户端并点击「创建并接入」，Locket 会自动生成独立令牌、客户端专属配置与对应权限的推荐提示词：
 
 - **深链 / 命令一键安装**：Kiro、Cursor、VS Code 提供一键打开链接与 JSON 配置；Claude Code、Codex、Gemini CLI 提供终端安装命令。
 - **桌面与国内常见 Agent 客户端**：提供配置文件路径与导入方式，例如 **WorkBuddy** 写入 `~/.workbuddy/mcp.json`（`mcpServers` + `type: streamableHttp`）、**OpenClaw** 写入 `mcp.servers`（`transport: streamable-http`）、**DeepSeek Harness** 追加到活动 profile 的 `cordis.patch.yml` 顶层数组（`- insert: [{ id, name: "@deepseek-ai/dsh-mcp-client", config: { serverName, transport: "streamable-http", url, headers } }]`），另含 Antigravity、豆包工作台、小豆（Xiaodou）、Muse、Hermes、Windsurf、Trae、Cherry Studio 等。
 - **本机配置路径**。控制台显示实际写入的文件。Windows 上 Claude Desktop 优先使用已初始化的 MSIX 配置目录。TRAE 使用所安装版本的用户级配置，存在多个版本时从目标客户端打开配置后导入。VS Code 支持编辑器管理的配置，也可识别 `COPILOT_HOME` 或已有的 Copilot 用户配置。
 - **通用配置**：无论你使用什么 Agent 或自研框架，只要支持 **Streamable HTTP**（`http://127.0.0.1:8765/mcp` 或局域网 / Tailscale / 公网地址，带 `Authorization: Bearer <令牌>`）或 **stdio**（`uv run --no-sync --directory <server目录> locket mcp`，环境变量 `LOCKET_TOKEN=<令牌>`），均可直接按照向导提供的通用模板接入。
 
-没有浏览器时（如 Docker），可用 CLI：`docker compose exec locket locket connect add codex --via tailscale`，也支持 `connect list`、`rotate`、`revoke`、`options`；带 `admin` 的 Agent 可通过 MCP 创建和管理受限的子接入。
+没有浏览器时（如 Docker 或 Agent 自动部署），可用 CLI：`locket connect add codex --scope read,write --via local --json`、`docker compose exec locket locket connect add codex --via tailscale`，也支持 `connect list`、`rotate`、`revoke`、`options`；带 `admin` 的 Agent 可通过 MCP 创建和管理受限的子接入。注意 CLI `locket connect add` 默认权限为 `read,write`（不同于网页控制台默认的仅上报），请显式传入 `--scope`。
 
 ### 首次接入与后续增量同步
 
 1. **首次接入**。普通接入按需查询。具有 `sync:initial` 或 `admin` 权限的接入收到 `initial_full_sync` 待办后，可在授权范围内全量读取基线数据。
 2. **确认并切换增量模式**：首次全量同步完成后，调用 `ack_sync_status(mode="initial_full", initial_sync_completed=True)`，服务端记录 `initial_sync_completed_at`、`initial_sync_scopes` 与基线游标 `last_sync_cursor`，并在控制台展示「增量同步中」。
-3. **本地历史补报**。独立的 `initial_history_backfill` 待办列出补报时间窗和授权写入类别。创建或编辑接入时可设置补报天数，默认 30 天。首次和定时补报均跳过用户已归档或删除的会话。不限项目且有 `memory:write` 时按轮补报，用户输入不超过 500 字保留原文，较长输入分项整理，Agent 回复概括到 200 字以内。缺原文时标明压缩上下文或会话摘要来源。核对授权范围并成功补报后，调用 `ack_sync_status(mode="initial_history_backfill")` 确认。
+3. **本地历史补报**。独立的 `initial_history_backfill` 待办列出补报时间窗和授权写入类别。创建或编辑接入时可设置补报天数，默认 30 天。首次和定时补报均跳过用户已归档或删除的会话。不限项目且有 `memory:write` 时按轮补报，用户输入不超过 500 字保留原文，较长输入分项整理；Agent 回复不超过 500 字无需结构化压缩，超过则适度摘要压缩到 500 字以内。缺原文时标明压缩上下文或会话摘要来源。核对授权范围并成功补报后，调用 `ack_sync_status(mode="initial_history_backfill")` 确认。
 4. **后续增量与配置更新**。遵循 `sync_policy` 和 `recommended_since` 窗口。工具返回 `_locket_update` 后，接入方应刷新 `instructions` 与 `pending_actions`。定时任务由客户端配置、更新或停用，完成后再确认。
 
 ### 令牌生命周期、控制台密码、备份与加密
@@ -279,7 +294,7 @@ uv run --no-sync locket serve
 
 ### 安装配套 Agent Skill
 
-[`skills/locket/SKILL.md`](skills/locket/SKILL.md) 遵循开放的 [Agent Skills](https://agentskills.io) 规范，说明按需读取、获准的首次基线和增量同步、工作进展结构化上报、`occurred_at` 时间规则以及只读活动补漏采集规范：
+[`skills/locket/SKILL.md`](skills/locket/SKILL.md) 遵循开放的 [Agent Skills](https://agentskills.io) 规范，说明按需读取、获准的首次基线和增量同步、工作进展结构化上报、`occurred_at` 时间规则以及只读活动补漏采集规范。若配置远程管理 Agent，请一并复制 [`skills/locket-admin/`](skills/locket-admin/SKILL.md)。
 
 | 客户端 | macOS / Linux | Windows（PowerShell） |
 |---|---|---|
@@ -312,7 +327,7 @@ uv run --no-sync locket status                               # 查看运行与�
 ```
 
 ### 恢复数据库快照
-从「系统 → 备份与回收站」下载 SQLite 快照。恢复命令会先校验快照，目标目录必须尚不存在。
+从「系统与数据 → 备份与回收站」下载 SQLite 快照。恢复命令会先校验快照，目标目录必须尚不存在。
 
 ```sh
 uv run --no-sync locket backup --restore "./backup.sqlite3" --into "./locket-restored"
@@ -323,7 +338,7 @@ Windows PowerShell 启动前运行 `$env:LOCKET_DATA_DIR = "./locket-restored"`�
 
 ## Docker
 
-默认构建安装核心库。需要本地转写和语义检索时，可在构建前设置 `LOCKET_EXTRAS="--extra sensevoice --extra semantic"`。图片元数据可加 `--extra images`。模型另行选择，已挂载的目录需使用容器内路径。
+默认构建仅安装核心库。可选 `LOCKET_EXTRAS` 包括 `--extra sensevoice`、`--extra asr`、`--extra voice`、`--extra semantic`、`--extra images`（容器不支持宿主机 `--extra mic`）。例如需要本地转写和语义检索时，可在构建前设置 `LOCKET_EXTRAS="--extra sensevoice --extra semantic"`。模型另行选择，已挂载的目录需使用容器内路径。
 
 安装 [Docker Desktop](https://www.docker.com/products/docker-desktop/)（macOS、Windows）或 Docker Engine（Linux），在仓库根目录运行：
 
@@ -347,8 +362,30 @@ docker compose exec locket locket token add 我 --scope owner
 
 - **隐私边界**。详见[隐私说明](docs/PRIVACY.zh-CN.md)。服务端可过滤常见凭据，提交前仍需自行去除敏感内容。数据库含可恢复的令牌，默认未加密。
 - **加密与备份**：数据库可通过 `locket db encrypt` 迁移为 SQLCipher 加密库（需可选依赖 `sqlcipher3-binary`，否则仍为明文）；每 12 小时的自动快照包含令牌表，请按机密对待、切勿外传。
-- **跨平台迁移**：在「系统 → 导入与导出」可按日期导出或分模块迁移记忆、转写、声纹样本和系统配置（UTF-8 JSON，可在 Windows、macOS、Linux 之间互通）。
+- **跨平台迁移**：在「系统与数据 → 导入与导出」可按日期导出或分模块迁移记忆、转写、声纹样本和系统配置（UTF-8 JSON，可在 Windows、macOS、Linux 之间互通）。
 - **纠错与自动学习**：在「记忆」页点击「纠正」并用一句话指出错误，模型会自动修正记忆并在有依据时记住常用人名、地名与术语，所有修改均有版本历史可一键回退。
+
+## 仓库目录结构
+
+- `server/` Python 服务端（FastAPI、MCP SDK、可选推理运行库）及内置网页控制台构建产物（`src/locket_server/web/`）
+- `web-ui/` React + TypeScript + Tailwind 网页控制台源码
+- `desktop/` 可选 Electron 桌面录音客户端（macOS / Windows）
+- `firmware/` ESP32-S3 录音固件构建与刷机说明
+- `skills/locket/` 面向普通 MCP 客户端的便携 Agent Skill
+- `skills/locket-admin/` 面向远程 HTTPS 管理 Agent 的 Skill
+- `docs/` 架构、隐私、接口契约、能力说明与 Agent 自动部署指引（`AGENT_DEPLOY.zh-CN.md`、`AGENT_DEPLOY.md`）
+- `.kiro/` 工程规范与校验钩子
+- `install.sh`、`install.ps1` 原生后端安装脚本；`install-recorder.sh`、`install-recorder.ps1` 桌面录音客户端安装脚本
+- `docker-compose.yml`、`locket.env.example` 容器部署配置；`.github/workflows/` CI 测试与 `release.yml` 自动发版
+
+## 本地开发与测试
+
+```bash
+cd server
+uv sync --locked --group dev
+uv run --no-sync pytest -q
+uv run --no-sync pytest -m slow   # 同时运行真实 Whisper 转写慢测
+```
 
 ## 桌面录音客户端
 

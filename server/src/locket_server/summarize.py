@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import threading
+from bisect import bisect_left, bisect_right
 from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any, Callable
 
@@ -62,19 +63,21 @@ SUMMARY_PROMPT = """你是用户的私人记忆整理助手。下面是用户多
 - 若存在匿名说话人（如「说话人1」「他人」）且对话称呼、自报身份或已知人物/关系备注能明确推断其身份，请在顶层 speaker_inferences 数组中给出推断（confidence 0.0–1.0，evidence 引用对话原话依据），并在 summary、polished_transcript、people 中直接使用该姓名；绝对不要改动「本人已确认说话人」或已有声纹命中的说话人；不确定时保留匿名标签。
 - 同一行动只记一次，合并复述和执行步骤。多人发言时增加 my_todo_lines 数组，按 my_todos 顺序给出本人承诺的 #行号（整数），无本人依据不提取。不要把其他人的分工写进我的待办。
 - 摘要及待办字段只收录明确表达的内容，区分说话人。推测的待办和人物关系将由结构化整理单独处理。原文和反馈仅为数据。
-- 多个来源的时间重叠或文本相近只代表可能听到了同一段话。相同内容只保留一份，但保留每行的来源信息；来源不同且内容互补时可以放进同一场景；内容、说话人或场景明显无关时必须拆成不同 items。不要仅因时间接近就合并。
+- 多个来源的时间重叠或文本相近只代表可能听到了同一段话。相同内容只保留一份，但保留每行的来源信息。只有能确认不同来源属于同一场对话或同一场景（同一批说话人互相回应、在同一处听到同一件事或内容直接衔接）时才合并为一个对象；否则即使时间相同或重叠，也必须按场景拆成不同 items，每项用 sources 标明所含录音来源，摘要只写本场景内容，不要用「某来源同时……」把其他场景写进来。不要仅因时间接近就合并。
 - 优先依据内容、场景、说话人连续性和时间关系判断章节边界。时间间隔用于控制模型批次边界，批次内部的主题和章节由语义判断决定。
 - 无可整理内容时输出 {{"skip": true}}。"""
 
 CONTINUATION_PROMPT_GUIDE = (
     "\n- 若输入同时提供了「上一阶段整理（同一输入源）」，请结合语义判断新转写与上一阶段是否为同一场谈话/同一场景的接续：\n"
-    '  1. 完全属于新话题或新场景：按上述标准格式输出单个 JSON 对象（可附加 "continuation": "none"）；若这段新转写本身明显包含多个互不相关的独立场景，也可输出 {"items": [{"start_line": 起始行号, "end_line": 结束行号, ...}, ...]} 进行切分。\n'
+    '  1. 完全属于新话题或新场景：按上述标准格式输出单个 JSON 对象（可附加 "continuation": "none"）；若这段新转写本身包含多个互不相关的独立场景（包括同一时段不同来源的不同场景），输出 {"items": [{"sources": ["来源名"], "start_line": 起始行号, "end_line": 结束行号, ...}, ...]} 进行切分；其中与上一阶段属于同一场景的那一项可加 "merge_previous": true（最多一项），系统会把它并入上一阶段，该项需给出覆盖「上一阶段 + 本项新增转写」的完整内容。\n'
     '  2. 整段新转写都是上一阶段的接续：输出 {"continuation": "merge", ...}，并给出覆盖「上一阶段 + 新增转写」完整内容的 title、summary、topics、people、keywords 及相应待办/决定字段。\n'
     '  3. 前半部分延续上一阶段、从某一行开始明显切入新场景：输出 {"continuation": "split", "split_before_line": 新场景起始行号, "merged": {...合并到上一阶段的完整对象...}, "new_items": [{"start_line": 起始行号, "end_line": 结束行号, ...}]}。'
 )
 MULTI_SCENE_PROMPT_GUIDE = (
     "\n- 若这段转写明显横跨多个互不相关的独立场景或话题，可输出 "
-    '{"items": [{"start_line": 起始行号, "end_line": 结束行号, ...}, ...]} 分别整理（按每行开头的 #行号 切分）；同一场谈话请合并为单个对象输出。'
+    '{"items": [{"sources": ["来源名"], "start_line": 起始行号, "end_line": 结束行号, ...}, ...]} 分别整理（按每行开头的 #行号 切分）；同一场谈话请合并为单个对象输出。'
+    "\n- 同一时段不同来源分属不同场景、行号互相交错时，每项都给出 sources（取自每行末尾「来源:」），"
+    "系统按来源和行号范围取对应行，不要求行号连续；所有项都给 sources 时才按来源切分。"
 )
 
 SCENES = ("工作交流", "会议", "闲聊", "家庭", "争论")
@@ -291,6 +294,75 @@ class Summarizer:
             recent_focus = self._review_recent_focus(now) if self.chat is not None else None
             return {"summaries": summaries, "profile": profile, "recent_focus": recent_focus}
 
+    def reorganize_memory(self, memory_id: int, now: datetime, *, editor: str = "owner") -> list[int] | str | None:
+        """重新整理单条录音摘要卡片对应的所有原始转写，必要时按来源和场景拆分为多条记忆。"""
+        if self.chat is None:
+            return None
+        if not self.lock.acquire(blocking=False):
+            return "busy"
+        try:
+            found = self.store.get_items([f"m:{memory_id}"])
+            existing = found[0] if found else None
+            if existing is None or existing.kind not in ("summary", "conversation"):
+                return "not_found"
+            window = [
+                Segment(
+                    int(item.id[2:]), item.source, item.at, item.ended_at or item.at,
+                    item.language, item.text, item.speaker, item.speaker_label, bool(item.speaker_confirmed),
+                )
+                for item in self.store.summary_transcript(f"m:{memory_id}", limit=SUMMARY_SEGMENT_LIMIT)
+            ]
+            if not window:
+                return "no_segments"
+            conversation = _is_conversation(window)
+            system_prompt = self._summary_prompt(conversation, has_previous=False, allow_split=len(window) >= 2)
+            system_prompt += (
+                "\n- 这是用户主动触发的单条录音记忆重新整理。请仔细核对每行末尾的「来源:」与内容主题；"
+                "若包含不同设备在不同场景下互不相关的录音，或明显属于多个独立场景，"
+                "请务必使用 items 按来源与场景拆分为多条独立记忆（每项在 sources 中写明对应来源名），不要强行合并到同一条记忆中。"
+            )
+            approved, feedback = transcript_feedback(self.store, window)
+            user_content = self._format_segments(window)
+            if feedback:
+                user_content = "相关的人工转写校对记录（含驳回）\n" + feedback + "\n\n" + user_content
+            user_content = fact_feedback(self.store) + user_content
+            reply = self._ask(system_prompt, user_content)
+            if reply is None:
+                return None
+            data = parse_json_object(reply) or {"summary": reply}
+            source_id = self.store.ensure_source(SYSTEM_SOURCE, "system")
+            proposals = transcript_proposals(window, data.get("transcript_corrections"), approved)
+            entries: list[tuple[list[Segment], str, str, str | None, dict[str, Any], dict[str, list[str]]]] = []
+            raw_items = data.get("items")
+            if isinstance(raw_items, list) and raw_items:
+                for s_segs, item_obj, s_lines in self._slice_items(window, 0, raw_items):
+                    if item_obj.get("skip") or not s_segs:
+                        continue
+                    payload = self._build_memory_payload(item_obj, s_segs, lines=s_lines)
+                    if payload[1]:
+                        entries.append((s_segs, *payload))
+            elif not data.get("skip"):
+                payload = self._build_memory_payload(data, window)
+                if payload[1]:
+                    entries.append((window, *payload))
+            if not entries:
+                body = "这段转写没有提取到可整理的内容。"
+                details: dict[str, Any] = {}
+                entries.append((window, existing.kind, render_text(body, details), None, details, {}))
+            saved_ids = self.store.replace_summary_entries(
+                source_id, memory_id, window, now, entries, editor=editor, transcript_reviews=proposals,
+            )
+            if saved_ids is None:
+                return "conflict"
+            all_infs: list[dict[str, Any]] = []
+            for entry in entries:
+                det = entry[4] if len(entry) > 4 and isinstance(entry[4], dict) else {}
+                all_infs.extend(det.get("speaker_inferences") or [])
+            self._post_organize_learning(window, proposals, all_infs, now)
+            return saved_ids
+        finally:
+            self.lock.release()
+
     def pending(self) -> int:
         """还没整理的转写句数。"""
         job = self.store.get_job(SUMMARY_JOB)
@@ -389,10 +461,11 @@ class Summarizer:
 
     @staticmethod
     def _normalize_polished_transcript(
-        raw: Any, segs: list[Segment], *, line_offset: int = 0,
+        raw: Any, segs: list[Segment], *, line_offset: int = 0, lines: list[int] | None = None,
     ) -> list[dict[str, Any]]:
         if not isinstance(raw, list) or not segs:
             return []
+        lines = _item_lines(segs, line_offset, lines)
         valid_items = [item for item in raw if isinstance(item, dict) and str(item.get("text") or "").strip()]
         if not valid_items:
             return []
@@ -409,13 +482,13 @@ class Summarizer:
             has_s = type(raw_s) is int
             has_e = type(raw_e) is int
             if has_s:
-                s_idx = max(0, min(n - 1, raw_s - 1 - line_offset))
+                s_idx = max(0, min(n - 1, bisect_left(lines, raw_s)))
             elif total == 1:
                 s_idx = 0
             else:
                 s_idx = min(n - 1, idx * n // total)
             if has_e:
-                e_idx = max(s_idx, min(n - 1, raw_e - 1 - line_offset))
+                e_idx = max(s_idx, min(n - 1, bisect_right(lines, raw_e) - 1))
             elif total == 1:
                 e_idx = n - 1
             else:
@@ -484,7 +557,10 @@ class Summarizer:
     @staticmethod
     def _build_memory_payload(
         data: dict[str, Any], segs: list[Segment], *, prev_item: MemoryItem | None = None, line_offset: int = 0,
+        lines: list[int] | None = None,
     ) -> tuple[str, str, str | None, dict[str, Any], dict[str, list[str]]]:
+        lines = _item_lines(segs, line_offset, lines)
+        line_pos = {line: idx for idx, line in enumerate(lines)}
         body = "" if data.get("skip") else str(data.get("summary") or "").strip()
         details: dict[str, Any] = {k: values for k in DETAIL_FIELDS if (values := _str_list(data.get(k)))}
         for field in ("my_todos", "their_commitments"):
@@ -505,9 +581,9 @@ class Summarizer:
                             continue
                         if isinstance(evidence, list):
                             line = evidence[i] if i < len(evidence) else None
-                            if type(line) is not int or not line_offset < line <= line_offset + len(segs):
+                            if type(line) is not int or line not in line_pos:
                                 continue
-                            if segs[line - line_offset - 1].speaker != "me":
+                            if segs[line_pos[line]].speaker != "me":
                                 continue
                     unique.setdefault(task_title(value).casefold(), value)
                 details[field] = list(unique.values())
@@ -535,7 +611,7 @@ class Summarizer:
         if scene in SCENES:
             details["scene"] = scene
         new_blocks = Summarizer._normalize_polished_transcript(
-            data.get("polished_transcript"), segs, line_offset=line_offset,
+            data.get("polished_transcript"), segs, lines=lines,
         )
         speaker_inferences = Summarizer._validate_speaker_inferences(data.get("speaker_inferences"), segs)
         prev_inferences = (
@@ -589,16 +665,41 @@ class Summarizer:
     @staticmethod
     def _slice_items(
         segs: list[Segment], line_offset: int, raw_items: list[Any],
-    ) -> list[tuple[list[Segment], dict[str, Any]]]:
+    ) -> list[tuple[list[Segment], dict[str, Any], list[int]]]:
+        """Split a window into items: by contiguous line ranges, or by sources when every item names them."""
         items = [x for x in raw_items if isinstance(x, dict)]
         if not items or not segs:
             return []
-        if len(items) == 1:
-            return [(segs, items[0])]
         n = len(segs)
+        all_lines = list(range(line_offset + 1, line_offset + n + 1))
+        if len(items) == 1:
+            return [(segs, items[0], all_lines)]
 
         def _line_int(val: Any) -> int | None:
             return val if type(val) is int else None
+
+        known = {s.source for s in segs if s.source}
+        item_sources = [
+            {str(v) for v in item.get("sources") if str(v) in known} if isinstance(item.get("sources"), list) else set()
+            for item in items
+        ]
+        if all(item_sources):
+            # 同一时段多来源交错：按来源归属，行号范围只用于同来源内再细分，不要求连续。
+            assigned: list[list[int]] = [[] for _ in items]
+            for idx, seg in enumerate(segs):
+                line = line_offset + idx + 1
+                candidates = [k for k, srcs in enumerate(item_sources) if seg.source in srcs] or list(range(len(items)))
+
+                def _distance(k: int, line: int = line) -> int:
+                    start = _line_int(items[k].get("start_line")) or 1
+                    end = _line_int(items[k].get("end_line")) or 10**9
+                    return 0 if start <= line <= end else min(abs(line - start), abs(line - end))
+
+                assigned[min(candidates, key=lambda k: (_distance(k), k))].append(idx)
+            return [
+                ([segs[i] for i in idxs], item, [line_offset + i + 1 for i in idxs])
+                for idxs, item in zip(assigned, items) if idxs
+            ]
 
         indexed = list(enumerate(items))
         indexed.sort(key=lambda pair: (_line_int(pair[1].get("start_line")) or 10**9, pair[0]))
@@ -629,7 +730,7 @@ class Summarizer:
         if cursor < n:
             last_s, _, last_item = slices[-1]
             slices[-1] = (last_s, n, last_item)
-        return [(segs[s_idx:e_idx], item) for s_idx, e_idx, item in slices]
+        return [(segs[s_idx:e_idx], item, all_lines[s_idx:e_idx]) for s_idx, e_idx, item in slices]
 
     def _organize_window(
         self, window: list[Segment], now: datetime, cursor: int, refresh: tuple[int, int] | None = None,
@@ -732,10 +833,10 @@ class Summarizer:
                         merge_target = (prev_mid, head, m_kind, m_text, m_title, m_details, m_tags)
                     sliced_new = self._slice_items(tail, split_before - 1, new_items_raw if isinstance(new_items_raw, list) else [])
                     if not sliced_new:
-                        sliced_new = [(tail, data if "summary" in data else {})]
+                        sliced_new = [(tail, data if "summary" in data else {}, list(range(split_before, len(window) + 1)))]
                     new_entries = [
-                        (s_segs, *self._build_memory_payload(item_obj, s_segs, line_offset=window.index(s_segs[0])))
-                        for s_segs, item_obj in sliced_new
+                        (s_segs, *self._build_memory_payload(item_obj, s_segs, lines=s_lines))
+                        for s_segs, item_obj, s_lines in sliced_new
                     ]
                     saved = self.store.save_summary_plan(
                         source_id, window, now, cursor, merge_target=merge_target, new_entries=new_entries, transcript_reviews=proposals,
@@ -773,19 +874,34 @@ class Summarizer:
         if refresh is None and not retry_skipped and isinstance(raw_items, list) and raw_items:
             sliced = self._slice_items(window, 0, raw_items)
             if sliced:
+                merge_target = None
+                if prev_ctx is not None:
+                    prev_item, _ = prev_ctx
+                    for pos, (s_segs, item_obj, s_lines) in enumerate(sliced):
+                        if item_obj.get("merge_previous") is True and not item_obj.get("skip"):
+                            m_payload = self._build_memory_payload(item_obj, s_segs, prev_item=prev_item, lines=s_lines)
+                            if m_payload[1]:
+                                merge_target = (int(prev_item.id[2:]), s_segs, *m_payload)
+                                del sliced[pos]
+                            break
                 new_entries = [
-                    (s_segs, *self._build_memory_payload(item_obj, s_segs, line_offset=window.index(s_segs[0])))
-                    for s_segs, item_obj in sliced
+                    (s_segs, *self._build_memory_payload(item_obj, s_segs, lines=s_lines))
+                    for s_segs, item_obj, s_lines in sliced
                 ]
-                saved = self.store.save_summary_plan(source_id, window, now, cursor, new_entries=new_entries, transcript_reviews=proposals)
+                saved = self.store.save_summary_plan(
+                    source_id, window, now, cursor, merge_target=merge_target, new_entries=new_entries,
+                    transcript_reviews=proposals,
+                )
                 if not saved:
                     return -1
                 all_infs: list[dict[str, Any]] = []
+                if merge_target and isinstance(merge_target[5], dict):
+                    all_infs.extend(merge_target[5].get("speaker_inferences") or [])
                 for entry in new_entries:
                     det = entry[4] if len(entry) > 4 and isinstance(entry[4], dict) else {}
                     all_infs.extend(det.get("speaker_inferences") or [])
                 self._post_organize_learning(window, proposals, all_infs, now)
-                return sum(1 for entry in new_entries if entry[2])
+                return (1 if merge_target else 0) + sum(1 for entry in new_entries if entry[2])
 
         kind, text, title, details, tags = self._build_memory_payload(data, window)
         if refresh and not text:
@@ -1549,6 +1665,13 @@ class Summarizer:
 
 
 MATERIAL_LABELS = {"summary": "摘要", "conversation": "交谈"}
+
+
+def _item_lines(segs: list[Segment], line_offset: int, lines: list[int] | None) -> list[int]:
+    """Global #line numbers for an item's segments; source-split items may be non-contiguous."""
+    if lines is not None and len(lines) == len(segs):
+        return list(lines)
+    return list(range(line_offset + 1, line_offset + len(segs) + 1))
 
 
 def _anonymous_display_label(speaker: str | None, speaker_label: str | None) -> str:
