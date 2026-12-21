@@ -11,8 +11,6 @@
 
 [English](README.md) · [场景与功能](docs/CAPABILITIES.zh-CN.md) · [架构](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.zh-CN.md) · [接口契约](docs/API_CONTRACT.md) · [术语表](docs/GLOSSARY.md) · [更新日志](CHANGELOG.md)
 
-**想让朋友在 Windows 上试用？** 直接看 [Windows 试用说明](docs/WINDOWS-TRIAL.zh-CN.md)，包括安装、录音、模型配置和安全共享方式。
-
 | 首次配置 | 一天的记忆 |
 |---|---|
 | ![管理后台:选择服务商](docs/images/console-overview.png) | ![记忆:摘要、待办、主题和人物](docs/images/console-memories.png) |
@@ -78,9 +76,14 @@
 
 ## 快速开始（不需要硬件）
 
-### Windows 试用者
+### 各平台使用方式
 
-试用者不需要 Git、Python 或单独配置服务器。下载 [最新 Windows 录音客户端](https://github.com/gyf2026/locket/releases/latest)，安装后在 Recorder 中选择「在本地安装后端」，再打开管理后台完成模型设置。完整步骤见 [Windows 试用说明](docs/WINDOWS-TRIAL.zh-CN.md)。
+- **Windows 11 试用**。推荐先在 PowerShell 里运行下方的交互式安装脚本，安装并启动本机后端，再用浏览器打开管理后台。这样可以避开未签名桌面客户端可能遇到的 SmartScreen 阻拦。完成模型设置后，再按需安装 Recorder 作为录音界面。
+- **macOS 试用**。推荐先在终端里运行下方的安装脚本，按提示选择转写、麦克风和模型运行库，再打开 `http://localhost:8765/`。这样不依赖未签名的 `Locket Recorder.app`。需要桌面录音时，再下载与处理器对应的 Recorder 压缩包（Apple Silicon 选 `arm64`，Intel 选 `x64`）。
+- **Linux 本机使用**。在终端运行下方的原生安装脚本，或按[源码安装](#从源码安装后端git)部署。服务启动后访问 `http://localhost:8765/`。需要电脑麦克风时，按发行版安装音频依赖并在控制台显式开启麦克风。
+- **Docker 使用**。安装 Docker Desktop 后按 [Docker](#docker) 部署。容器默认不能读取宿主机麦克风，适合 Agent、手机浏览器、音频文件和兼容设备输入。
+
+Windows 和 macOS 的试用者不需要预装 Git 或 Python，Recorder 会下载并校验本机后端。每位试用者单独安装时，数据默认只保存在自己的电脑上。
 
 ### 只接入 Agent
 
@@ -97,6 +100,8 @@
 1. 从 [GitHub 正式发行页](https://github.com/gyf2026/locket/releases/latest) 下载 **Locket Recorder**。macOS 选择 Apple Silicon（`arm64`）或 Intel（`x64`）对应的 ZIP，解压后打开 **Locket Recorder.app**。Windows 运行 `recorder-locket-windows-x64-setup.exe`。
 2. 查看「本地后端」状态。已运行时点击「连接本地后端」，已安装但未启动时点击「启动并连接本地后端」。如果未检测到安装，点击「在本地安装后端」并确认安装目录。客户端会下载并校验正式后端包，启动本机服务（`127.0.0.1:8765`）。
 3. 在客户端点击「打开管理后台」配置转写、整理模型或 Agent 接入。开启 Funnel 后，客户端可自动授权连接自己安装的本机服务，已设置网页密码时仍需登录。要用客户端录音，点击「开始录音并上传」，按提示授予麦克风权限。控制台的「检查更新」也能获取较新的后端单独发行版。
+
+**让其他人试用**。推荐把本 README 和[最新 Releases](https://github.com/gyf2026/locket/releases/latest)发给对方，让每个人在自己的电脑上安装。若必须让他人访问你这台电脑上的同一个记忆库，请先配置 HTTPS 或 Tailscale，开启公网访问保护，再为每个人创建独立、最小权限的 Agent 接入。不要分享 owner 令牌，也不要直接暴露 `http://127.0.0.1:8765`。
 
 ### 远程和云端部署
 
@@ -125,6 +130,8 @@ Windows，在 PowerShell 里运行：
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket/main/install.ps1 | iex"
 ```
+
+这是 Windows 和 macOS 试用的推荐入口。请在自己打开的 PowerShell 或终端窗口中运行，安装过程会显示下载、依赖和组件准备状态。脚本安装的是本机后端，不依赖桌面客户端签名。安装完成后按提示打开浏览器管理后台，再在控制台选择模型和功能。
 
 脚本会按需安装 [uv](https://docs.astral.sh/uv/)（自带 Python 3.12），将 Locket 下载到 `~/Locket`（无需事先安装 git），安装依赖，然后启动并打开管理后台。Windows 首次只安装核心，后台启动完成后即可关闭终端。到「功能设置 → 模型设置 → 快速设置」选择场景，系统会安装缺少的运行库并准备推荐模型，在控制台设置模型、下载镜像和登录自启。再次运行脚本即可升级，数据、配置和密钥全部保留；如需自定义安装目录，可设置 `LOCKET_HOME`。
 

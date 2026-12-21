@@ -11,8 +11,6 @@ For example, after one assistant reports a design decision and Locket organizes 
 
 [中文说明](README.zh-CN.md) · [Capabilities (Chinese)](docs/CAPABILITIES.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Privacy](docs/PRIVACY.md) · [API contract](docs/API_CONTRACT.md) · [Glossary](docs/GLOSSARY.md) · [Changelog](CHANGELOG.md)
 
-**Want others to try Locket on Windows?** Follow the [Windows trial guide](docs/WINDOWS-TRIAL.zh-CN.md) for installation, recording, model setup, and safe sharing.
-
 | First-run setup | A day of memories |
 |---|---|
 | ![Admin console: pick a model provider](docs/images/console-overview-en.png) | ![Memories: summary with to-dos, topics and people](docs/images/console-memories-en.png) |
@@ -78,9 +76,14 @@ Project handoffs can include authorized evidence and clues about commitments, pr
 
 ## Quick Start (No Hardware Needed)
 
-### Windows trial users
+### Platform usage
 
-Trial users do not need Git, Python, or a separate server setup. Download the [latest Windows recorder](https://github.com/gyf2026/locket/releases/latest), install it, choose **Install server locally** in Locket Recorder, and open the console to choose a model. The full Chinese walkthrough is in the [Windows trial guide](docs/WINDOWS-TRIAL.zh-CN.md).
+- **Windows 11 trial**. Run the PowerShell installer below first, then open the local console in a browser. This avoids SmartScreen friction from an unsigned desktop client. Install the Recorder afterward if a desktop recording window is useful.
+- **macOS trial**. Run the shell installer below first and answer its component prompts, then open `http://localhost:8765/`. This avoids depending on an unsigned `Locket Recorder.app`. Download the Recorder ZIP afterward if desktop recording is useful.
+- **Linux**. Use the native installer below or the source installation instructions. Open `http://localhost:8765/` after the service starts.
+- **Docker**. Follow the [Docker](#docker) section. Containers cannot read the host microphone by default, so use an Agent, phone browser, audio file, or compatible device.
+
+Windows and macOS trial users do not need Git or Python. The Recorder downloads and verifies the local backend. For shared trials, prefer separate local installs. If people must access one instance, configure HTTPS or Tailscale, enable public access protection, and create separate least-privilege Agent connections. Never share the owner token or expose `http://127.0.0.1:8765` directly.
 
 ### Connect an agent without recording
 
@@ -127,6 +130,8 @@ powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf
 ```
 
 The installer sets up [uv](https://docs.astral.sh/uv/) (which brings Python 3.12), downloads Locket to `~/Locket` (no git required), installs dependencies and opens the console. On Windows the first install starts only the core in the background. You can close the terminal once startup completes. Use the console to select features, models, download mirrors and startup at login. Re-running upgrades Locket while keeping your data, config, and API keys. Set `LOCKET_HOME` to customize the install directory.
+
+For Windows and macOS trials, this command-line installer is the recommended first step. It installs the local backend without relying on a signed desktop application. Run it in a PowerShell or terminal window you opened yourself, follow the component prompts where available, and then open the local console in a browser. Add the optional Recorder after the backend is working.
 
 **Desktop shortcut**. On Windows and macOS, double-click the Locket squirrel on the desktop to open the web console. It starts the local server if needed. Closing the recorder window keeps recording and uploading. Choose Quit from the Windows tray or Mac menu bar to exit.
 
