@@ -536,6 +536,7 @@ export const CONSOLE_UI: Record<string, string> = {
   "正在播报": "Speaking",
   "正在收音": "Listening",
   "已连接": "Connected",
+  "可能离线": "Possibly offline",
   "链接里含有令牌 {0},只显示这一次,不要发给别人。不用时可在设备列表中移除手机。": "The link contains token {0} and is shown only once. Keep it private. Remove the phone from the device list to revoke access.",
   "选客户端、权限和接入方式,创建后点一下或复制一条命令就能接入,并附推荐提示词。每个 Agent 用一份接入,可以建多份。填写密钥始终只能在这里由你完成。": "Choose a client, permissions, and access method. Each Agent gets its own connection, with setup commands and a suggested prompt.",
   "使用支持自定义 OTA 的小智固件": "Use existing Xiaozhi firmware with custom OTA",
