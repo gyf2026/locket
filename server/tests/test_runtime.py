@@ -80,14 +80,14 @@ def test_apply_reports_restart_needed() -> None:
     rt.store.close()
 
 
-def test_apply_updates_device_hub_chat() -> None:
+def test_recorder_does_not_depend_on_chat() -> None:
     cfg = load_config()
     rt = build_runtime(cfg, asr=FakeASR(), chat=None)
     create_app(rt)
     new_chat = FakeChatClient()
     rt.chat_factory = lambda c: new_chat
     rt.apply(local_llm(cfg))
-    assert rt.hub is not None and rt.hub.chat is new_chat
+    assert rt.hub is not None and not hasattr(rt.hub, "chat") and rt.chat is new_chat
     rt.store.close()
 
 

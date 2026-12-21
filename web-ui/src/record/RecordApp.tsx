@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Eye,
   EyeOff,
@@ -35,9 +35,13 @@ function RecordScreen() {
   const { t, te, lang, toggleLang } = useI18n();
   const { themePreference, resolvedTheme, cycleTheme } = useTheme();
 
+  const [saved, setSaved] = useState(() => {
+    try { return localStorage.getItem(RECORD_TOKEN_KEY) || ""; } catch { return ""; }
+  });
+  const generation = useRef(0);
   const [token, setToken] = useState<string>(() => {
     try {
-      return sessionStorage.getItem(RECORD_TOKEN_KEY) || "";
+      return saved || sessionStorage.getItem(RECORD_TOKEN_KEY) || "";
     } catch {
       return "";
     }
@@ -54,7 +58,7 @@ function RecordScreen() {
   const isSecure = Boolean(window.isSecureContext && navigator.mediaDevices && window.AudioWorkletNode);
 
   useEffect(() => {
-    document.title = t("Locket 手机录音");
+    document.title = "Locket · " + t("浏览器录音");
   }, [t]);
 
   useEffect(() => {
@@ -68,37 +72,44 @@ function RecordScreen() {
   const [pairing, setPairing] = useState(false);
   const [pairError, setPairError] = useState(false);
   useEffect(() => {
-    let generation = 0;
     const loadPairingLink = async () => {
       const params = new URLSearchParams(window.location.hash.slice(1));
       const secret = params.get("pair");
       let linkToken = params.get("token");
       if (!secret && !linkToken) return;
-      const request = ++generation;
+      const request = ++generation.current;
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
       recorder.stop();
-      setToken("");
       setPairError(false);
-      try { sessionStorage.removeItem(RECORD_TOKEN_KEY); } catch { /* private mode */ }
+      setPairing(Boolean(secret));
       if (secret) {
-        setPairing(true);
         try {
           const res = await fetch("/api/recordings/phone", {
             method: "POST", headers: { "Content-Type": "application/json" },
+            cache: "no-store", redirect: "error", credentials: "omit",
             body: JSON.stringify({ secret }), signal: AbortSignal.timeout(15000),
           });
           if (!res.ok) throw new Error();
           linkToken = (await res.json()).recording_token;
           if (!linkToken) throw new Error();
         } catch {
-          if (request === generation) setPairError(true);
+          if (request === generation.current) setPairError(true);
           return;
         } finally {
-          if (request === generation) setPairing(false);
+          if (request === generation.current) setPairing(false);
         }
       }
-      if (request !== generation || !linkToken) return;
+      if (request !== generation.current || !linkToken) return;
       setToken(linkToken);
+      if (secret) {
+        // Persist only credentials issued by our upload-only pairing endpoint.
+        try {
+          localStorage.setItem(RECORD_TOKEN_KEY, linkToken);
+          setSaved(linkToken);
+          try { sessionStorage.removeItem(RECORD_TOKEN_KEY); } catch { /* private mode */ }
+          return;
+        } catch { setSaved(""); }
+      }
       try { sessionStorage.setItem(RECORD_TOKEN_KEY, linkToken); } catch { /* private mode */ }
     };
     loadPairingLink();
@@ -106,9 +117,23 @@ function RecordScreen() {
     return () => window.removeEventListener("hashchange", loadPairingLink);
   }, []);
 
+  function forget() {
+    if (!window.confirm(lang === "en"
+      ? "Pending recordings need the original token. Upload or export them first. Forget this browser pairing?"
+      : "未上传的录音需要原令牌才能访问，请先补传或导出。确定忘记此浏览器的配对？")) return;
+    recorder.stop();
+    try {
+      localStorage.removeItem(RECORD_TOKEN_KEY);
+      sessionStorage.removeItem(RECORD_TOKEN_KEY);
+    } catch { return; }
+    setSaved("");
+    setToken("");
+    setPairError(false);
+  }
+
   function begin(capture: boolean) {
     try {
-      sessionStorage.setItem(RECORD_TOKEN_KEY, token.trim());
+      if (token.trim() !== saved) sessionStorage.setItem(RECORD_TOKEN_KEY, token.trim());
     } catch {
       // Recording still works when session storage is unavailable.
     }
@@ -142,7 +167,7 @@ function RecordScreen() {
             <LocketLogo className="h-7 w-7 shrink-0" />
             <div>
               <div className="text-sm font-semibold leading-tight">Locket</div>
-              <div className="text-xs text-[var(--text-muted)]">{t("手机录音")}</div>
+              <div className="text-xs text-[var(--text-muted)]">{t("浏览器录音")}</div>
             </div>
           </div>
 
@@ -172,7 +197,17 @@ function RecordScreen() {
 
       <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-between gap-4 px-4 py-5">
         {pairing && <Banner tone="info">{t("正在配对，请稍候…")}</Banner>}
-        {pairError && <Banner tone="bad">{lang === "en" ? "Pairing failed or expired. Generate a new QR code and scan again." : "配对失败或已过期，请在控制台重新生成二维码并扫码。"}</Banner>}
+        {saved && token === saved && !pairing && (
+          <Banner tone="info">
+            {lang === "en" ? "Paired. Bookmark this page to record again in this browser." : "已配对。收藏本页，下次用同一浏览器打开即可录音。"}
+            <Button size="sm" variant="ghost" disabled={running || connecting || uploading} onClick={forget}>
+              {lang === "en" ? "Forget this browser" : "忘记此浏览器配对"}
+            </Button>
+          </Banner>
+        )}
+        {!saved && token && !pairing && <Banner tone="warn">{lang === "en" ? "This token is not saved for future visits." : "当前令牌未持久保存，关闭页面后可能需要重新配对。"}</Banner>}
+        {pairError && saved && <Banner tone="warn">{lang === "en" ? "Link unavailable. Kept the previous pairing." : "链接已使用或不可用，保留原有配对。"}</Banner>}
+        {pairError && !saved && <Banner tone="bad">{lang === "en" ? "Pairing failed or expired. Generate a new QR code and scan again." : "配对失败或已过期，请在控制台重新生成二维码并扫码。"}</Banner>}
         <div className="space-y-4">
           {!isSecure && (
             <Banner tone="warn">
@@ -340,7 +375,7 @@ function RecordScreen() {
             <Button
               variant="primary"
               size="lg"
-              disabled={!isSecure || connecting || pending + recorder.failedClips.length >= 60}
+              disabled={pairing || !isSecure || connecting || pending + recorder.failedClips.length >= 60}
               onClick={() => begin(true)}
               className="w-full py-4 text-base font-semibold shadow-md"
             >
@@ -376,7 +411,7 @@ function RecordScreen() {
           )}
 
           {!running && !connecting && token.trim() && (
-            <Button className="w-full" disabled={!isSecure || uploading} onClick={() => begin(false)}>
+            <Button className="w-full" disabled={pairing || !isSecure || uploading} onClick={() => begin(false)}>
               {t("补传或查看本机缓存")}
             </Button>
           )}

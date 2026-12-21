@@ -67,14 +67,14 @@ type DevicesTab =
   | "capture"
   | "desktop"
   | "phone"
-  | "xiaozhi"
+  | "recorder"
   | "esp32"
   | "manage"
   | "network"
   | "public";
 
 
-const CHILD_TABS = new Set<DevicesTab>(["voice", "desktop", "phone", "xiaozhi", "esp32", "manage"]);
+const CHILD_TABS = new Set<DevicesTab>(["voice", "desktop", "phone", "recorder", "esp32", "manage"]);
 const PERSISTED_DIRTY_FIELDS = new Set([
   "cacheMinutes",
   "publicUrl",
@@ -101,7 +101,7 @@ function resolveTab(route: ParsedRoute): DevicesTab {
     rawTab === "capture" ||
     rawTab === "desktop" ||
     rawTab === "phone" ||
-    rawTab === "xiaozhi" ||
+    rawTab === "recorder" ||
     rawTab === "esp32" ||
     rawTab === "manage"
   ) {
@@ -177,7 +177,6 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const [desktops, setDesktops] = useState<TokenInfo[]>([]);
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [audioDevices, setAudioDevices] = useState<AudioDevice[]>([]);
-  const [voice, setVoice] = useState(false);
   const [busyInput, setBusyInput] = useState<string | null>(null);
 
   // 乐观值：点下去立刻换按钮文案，真实状态追上后自动清掉；请求失败时回滚。
@@ -203,7 +202,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const [loadFailed, setLoadFailed] = useState(false);
   const knownTokenNamesRef = useRef<Set<string>>(new Set());
 
-  // Xiaozhi / ESP32 state
+  // ESP32 state
   const [setupBase, setSetupBase] = useState("");
   const [setup, setSetup] = useState<{ url: string; setup_id?: string }>();
   const [generatingSetup, setGeneratingSetup] = useState(false);
@@ -213,8 +212,6 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   useEffect(() => {
     if (viewActive && activeTab === "public" && accessReady) publicSection.current?.scrollIntoView();
   }, [viewActive, activeTab, accessReady]);
-  const [approveVoice, setApproveVoice] = useState(false);
-  const [approvalCode, setApprovalCode] = useState("");
   const [cacheMinutes, setCacheMinutes] = useState("");
   const [savingCache, setSavingCache] = useState(false);
 
@@ -226,7 +223,13 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const [publicUrlInput, setPublicUrlInput] = useState("");
   const [dockerLanInput, setDockerLanInput] = useState("");
 
+  const [customBase, setCustomBase] = useState("");
+  const [customName, setCustomName] = useState("");
+  const [customUrl, setCustomUrl] = useState("");
+  const [customBusy, setCustomBusy] = useState(false);
+
   // Phone tab state
+  const [returnQr, setReturnQr] = useState<{base: string; qr: string}>();
   const [phoneName, setPhoneName] = useState("");
   const [phoneBase, setPhoneBase] = useState("");
   const [busyPhone, setBusyPhone] = useState(false);
@@ -270,7 +273,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
       setDevices(devRes.items ?? []);
       const activeTokens = (tokenRes.items ?? []).filter((token) => !token.revoked);
       setSourceNames([...activeTokens, ...(devRes.items ?? [])]);
-      const nextPhones = activeTokens.filter(isPhoneToken);
+      const nextPhones = activeTokens.filter(token => isPhoneToken(token) || token.client === "recorder");
       const nextDesktops = activeTokens.filter((token) => token.client === "macos" || token.client === "windows");
       setPhones(nextPhones);
       setDesktops(nextDesktops);
@@ -288,6 +291,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
         setMergeEnabled(settingsRes.sources.merge.enabled);
         if (!dirty.mergeThreshold) setMergeThreshold(String(settingsRes.sources.merge.min_similarity));
       }
+      setCustomBase(prev => accRes.desktop_bases.some(b => b.url === prev)
+        ? prev : accRes.https_url || accRes.desktop_bases[0]?.url || "");
       setPhoneBase((prev) => {
         const known = accRes.desktop_bases.some((item) => item.url === prev && item.url.startsWith("https://"));
         // 用户选过就保留；只有选项已经不存在时才回落到服务端值。
@@ -350,11 +355,9 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   useEffect(() => {
     setupRequest.current += 1;
     setGeneratingSetup(false);
+    setCustomUrl("");
     setFunnelConfirm(false);
     setSetup(undefined);
-    setVoice(false);
-    setApproveVoice(false);
-    setApprovalCode("");
     // 「仅显示一次」的 owner 令牌和手机二维码离开页签即销毁。
     setGeneratedOwnerToken("");
     setPhoneResult(null);
@@ -373,25 +376,13 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
     setSetup(undefined);
     try {
       const res = await act(() =>
-        apiPost<{ url: string; setup_id?: string }>("/api/admin/devices/setup", { base: setupBase, voice: activeTab === "xiaozhi" && voice }),
+        apiPost<{ url: string; setup_id?: string }>("/api/admin/devices/setup", { base: setupBase }),
       );
       if (res?.url && request === setupRequest.current) {
         setSetup(res);
       }
     } finally {
       if (request === setupRequest.current) setGeneratingSetup(false);
-    }
-  };
-
-  const handleApproveDevice = async () => {
-    const res = await act(
-      () => apiPost("/api/admin/devices/approve", { code: approvalCode.trim(), voice: approveVoice }),
-      t("设备已确认"),
-    );
-    if (res) {
-      setApprovalCode("");
-      await loadData();
-      goBackToDevices();
     }
   };
 
@@ -413,8 +404,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   const handleRemovePhone = async (name: string) => {
     if (
       !(await confirm({
-        title: t("移除手机"),
-        message: t("移除后，原录音二维码将失效。"),
+        title: t("移除录音设备"),
+        message: t("移除后，原上传令牌将失效。"),
         confirmLabel: t("移除"),
         danger: true,
       }))
@@ -868,7 +859,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
         {backTab === "agents" && (
           <Button onClick={() => navigateTo("#/console/agents")}>← {t("Agent 接入管理")}</Button>
         )}
-        {backTab && ["esp32", "phone", "xiaozhi", "desktop", "capture"].includes(backTab) &&
+        {backTab && ["esp32", "phone", "recorder", "desktop", "capture"].includes(backTab) &&
           <Button onClick={() => navigateTo("#/console/devices?tab=" + backTab + (route.params.get("platform") === "windows" ? "&platform=windows" : ""))}>
             ← {backTab === "capture" ? t("收音设置") : t("返回添加设备")}
           </Button>}
@@ -879,7 +870,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
           <div className="space-y-4">
             <p className="m-0 text-sm text-[var(--text-muted)]">
-              {t("配置 Locket 的局域网和 HTTPS 访问。请在添加小智或 ESP32 时生成设备配网地址。")}
+              {t("配置 Locket 的局域网和 HTTPS 访问。请在添加 ESP32 时生成设备配网地址。")}
             </p>
 
             <div className="space-y-4">
@@ -907,7 +898,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   {access.in_container ? (
                     <>
                       <p className="m-0 text-sm text-[var(--text-muted)]">
-                        {t("Docker 部署请填写设备能访问的宿主机局域网 IP 或主机名，以及 Docker 映射到宿主机的端口。此地址将用于小智和 ESP32 的局域网配网。")}
+                        {t("Docker 部署请填写设备能访问的宿主机局域网 IP 或主机名，以及 Docker 映射到宿主机的端口。此地址将用于 ESP32 的局域网配网。")}
                       </p>
                       <form
                         className="space-y-1.5"
@@ -1092,7 +1083,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
 
                       <p className="m-0 text-xs leading-relaxed text-[var(--text-muted)]">
                         {t(
-                          "Serve 仅供能访问你的 Tailnet 的网络使用。普通外部 Wi-Fi 上的小智可用 Funnel 或其他公网隧道。",
+                          "Serve 仅供能访问你的 Tailnet 的网络使用。普通外部 Wi-Fi 上的 ESP32 可用 Funnel 或其他公网隧道。",
                         )}
                       </p>
 
@@ -1281,7 +1272,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
   }
 
   // ============================================================================
-  // MODULE 2: 终端接入管理 (devices | capture | desktop | phone | xiaozhi | esp32 | manage)
+  // MODULE 2: 终端接入管理 (devices | capture | desktop | phone | recorder | esp32 | manage)
   // ============================================================================
   return (
     <div className="space-y-4">
@@ -1378,7 +1369,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 ...devices.map((device) => ({
                   name: device.name,
                   kindKey: "device",
-                  kind: t("智能设备"),
+                  kind: t("ESP32 设备"),
                   authLabel: device.approved ? t("已授权设备令牌") : t("待确认配对"),
                   via: null as string | null,
                   approved: device.approved,
@@ -1388,9 +1379,9 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 })),
                 ...phones.map((phone) => ({
                   name: phone.name,
-                  kindKey: "phone",
-                  kind: t("手机"),
-                  authLabel: t("手机上传令牌"),
+                  kindKey: phone.client === "recorder" ? "recorder" : "phone",
+                  kind: phone.client === "recorder" ? t("通用录音") : t("浏览器录音"),
+                  authLabel: t("录音上传令牌"),
                   via: phone.via || null,
                   approved: null,
                   seen: null,
@@ -1536,9 +1527,9 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               {([
                 { tab: "desktop", platform: "windows", title: "添加 Windows", note: "下载客户端并接入录音", icon: Monitor },
                 { tab: "desktop", platform: "macos", title: "添加 Mac", note: "下载客户端并接入录音", icon: Laptop },
-                { tab: "phone", title: "添加手机", note: "扫描二维码，在浏览器录音", icon: Smartphone },
+                { tab: "phone", title: "手机或电脑浏览器", note: "扫描二维码，在浏览器录音", icon: Smartphone },
                 { tab: "esp32", title: "添加 ESP32", note: "刷入 Locket 固件，支持离线录音", icon: Cpu },
-                { tab: "xiaozhi", title: "添加其他小智机器人", note: "使用支持自定义 OTA 的小智固件", icon: Radio },
+                { tab: "recorder", title: "通用录音", note: "生成链接，接入自定义客户端", icon: Radio },
               ] as const).map((entry) => {
                 const { tab, title, note, icon: Icon } = entry;
                 const platform = "platform" in entry ? entry.platform : null;
@@ -1784,8 +1775,8 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                     ? "macOS"
                     : "Windows"
                   : managedPhone
-                    ? t("手机")
-                    : t("智能设备")
+                    ? managedPhone.client === "recorder" ? t("通用录音") : t("浏览器录音")
+                    : t("ESP32 设备")
               }
             >
               <div className="space-y-3">
@@ -1796,7 +1787,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                         ? "warn"
                         : deviceSourceTone(
                             managedName,
-                            managedDevice ? "device" : managedPhone ? "phone" : managedDesktop?.client || "macos",
+                            managedDevice ? "device" : managedPhone?.client || managedDesktop?.client || "phone",
                           )
                     }
                   >
@@ -1805,7 +1796,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                         ? t("已授权设备令牌")
                         : t("待确认配对")
                       : managedPhone
-                        ? t("手机上传令牌")
+                        ? t("录音上传令牌")
                         : t("桌面客户端令牌")}
                   </Badge>
                   {captureDeviceBadges(managedInput, {
@@ -1859,16 +1850,15 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
         )
       )}
 
-      {/* Xiaozhi & ESP32 sub-pages */}
-      {(activeTab === "xiaozhi" || activeTab === "esp32") && (
+      {/* ESP32 recorder */}
+      {activeTab === "esp32" && (
         <>
           <ol className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
             {[t("选择网络"), t("生成配网地址"), t("等待设备上线"), t("接收音频")].map((label, i) =>
               <li key={label} className="rounded-lg bg-[var(--accent-soft)] p-2 text-[var(--accent-fg)]">{i + 1} · {label}</li>)}
           </ol>
-          {activeTab === "esp32" && (
-            <details className="lk-card p-4">
-              <summary className="cursor-pointer font-medium">{t("首次使用？查看刷机说明，已刷机可跳过")}</summary>
+          <details className="lk-card p-4">
+              <summary className="cursor-pointer font-medium">{lang === "en" ? "Flash with an agent · instructions and prompt" : "建议由 Agent 协助刷入 · 查看说明和提示词"}</summary>
             <Card
               title={t("Locket 录音固件")}
               subtitle={t("适用于 16 MB Flash 的小智方盒 1.54 英寸 Wi-Fi ESP32-S3。支持自动人声录音、microSD 离线缓存和补传。")}
@@ -1883,24 +1873,20 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   <ExternalLink className="h-4 w-4" aria-hidden="true" />
                   {t("固件与刷机说明")}
                 </a>
-                <CopyBox text={FIRMWARE_URL} />
+
                 <p className="m-0 text-sm text-[var(--text-muted)]">
-                  {t("可以把上面的 GitHub 地址交给 Codex、Claude Code、DeepSeek Harness 或 WorkBuddy。让它先识别板型和分区，再按仓库说明刷机。")}
+                  {t("建议交给 Agent 协助刷机。复制下面的提示和仓库地址。")}
                 </p>
+                <CopyBox text={(lang === "en" ? "Identify my ESP32 board, find the matching official 78/xiaozhi-esp32 release, port the Locket recorder modules using this guide, then back up, flash and verify. " : "请识别 ESP32 开发板准确型号，查询匹配的小智官方固件及源码，按仓库说明移植 Locket 录音、缓存和上传模块，核对分区并备份后刷入，验证录音与断网补传。参考 ") + FIRMWARE_URL} />
               </div>
             </Card>
-            </details>
-          )}
+          </details>
           <Card
-            title={activeTab === "xiaozhi" ? t("小智热点配网") : t("刷机后配网")}
-            subtitle={
-              activeTab === "xiaozhi"
-                ? t("适用于支持自定义 OTA 地址的小智固件。先生成一次性地址，再填到设备的热点配网页。")
-                : t("插入 FAT32 microSD 卡。连接设备热点，在高级选项中填入生成的自定义 OTA 地址。")
-            }
+            title={t("刷机后配网")}
+            subtitle={t("插入 FAT32 microSD 卡。连接设备热点，在高级选项中填入生成的自定义 OTA 地址。")}
           >
             {access.xiaozhi_enabled === false ? (
-              <Banner tone="warn">{t("服务端已关闭小智接入，请先在服务端启用。")}</Banner>
+              <Banner tone="warn">{t("服务端已关闭 ESP32 接入，请先在服务端启用。")}</Banner>
             ) : bases.length ? (
               <div className="space-y-3">
                 <label className="block space-y-1.5">
@@ -1922,17 +1908,6 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                   </select>
                 </label>
                 {setupBase.startsWith("https://") && <span className="block text-xs text-[var(--text-muted)]">{t("外网可达性未验证")}</span>}
-                {activeTab === "xiaozhi" && (
-                  <CheckboxRow
-                    checked={voice}
-                    disabled={generatingSetup}
-                    onChange={(checked) => {
-                      setVoice(checked);
-                      setSetup(undefined);
-                    }}
-                    label={t("允许语音查询记忆（额外授予读取权限）")}
-                  />
-                )}
                 {setup && viewActive
                   ? <PairingProgress setup={setup} onDevices={goBackToDevices} />
                   : <Button variant="primary" disabled={generatingSetup || !setupBase} onClick={handleGenerateSetup}>
@@ -1964,42 +1939,43 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
               </div>
             )}
           </Card>
-          {activeTab === "xiaozhi" && (
-            <details className="lk-details">
-              <summary>{t("设备已显示六位激活码")}</summary>
-              <p className="text-sm text-[var(--text-muted)]">
-                {t("适用于直连局域网的手动配对。只确认你手中设备当前显示的验证码。公网请使用一次性地址。")}
-              </p>
-              <div className="mb-3">
-                <CheckboxRow
-                  checked={approveVoice}
-                  onChange={setApproveVoice}
-                  label={t("允许语音查询记忆（额外授予读取权限）")}
-                />
-              </div>
-              <form
-                className="flex flex-wrap items-center gap-2"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleApproveDevice();
-                }}
-              >
-                <input
-                  className="lk-input w-44"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={approvalCode}
-                  aria-label={t("6 位激活码")}
-                  placeholder={t("6 位激活码")}
-                  onChange={(e) => setApprovalCode(e.target.value.replace(/[^0-9]/g, ""))}
-                />
-                <Button type="submit" disabled={approvalCode.length !== 6}>
-                  {t("确认配对")}
-                </Button>
-              </form>
-            </details>
-          )}
         </>
+      )}
+
+      {activeTab === "recorder" && (
+        <Card title={t("通用录音")} subtitle={lang === "en" ? "For scripts, applications and custom hardware." : "适用于脚本、自建客户端和其他录音硬件。"}>
+          <div className="space-y-3 text-sm">
+            <label className="block">{t("设备名称")}
+              <input className="lk-input w-full" value={customName} maxLength={24} placeholder="studio-01"
+                disabled={customBusy} onChange={e => { setCustomName(e.target.value); setCustomUrl(""); }} />
+            </label>
+            <label className="block">{lang === "en" ? "Server address" : "接入地址"}
+              <select className="lk-input w-full" value={customBase} disabled={customBusy}
+                onChange={e => { setCustomBase(e.target.value); setCustomUrl(""); }}>
+                {access.desktop_bases.map(b => <option key={b.url} value={b.url}>{b.url}</option>)}
+              </select>
+            </label>
+            <p>{lang === "en" ? "127.0.0.1 works on this computer only. Use HTTPS outside trusted networks." : "127.0.0.1 仅供本机使用。局域网 HTTP 明文传输，请仅在可信网络使用，跨网请选择 HTTPS。"}</p>
+            <Button onClick={() => navigateTo("#/console/devices?tab=network&from=recorder")}>{t("前往网络管理")}</Button>
+            <Button variant="primary" disabled={!customBase || customBusy} onClick={async () => {
+              const id = ++setupRequest.current;
+              setCustomBusy(true);
+              setCustomUrl("");
+              try {
+                const res = await act(() => apiPost<{url: string}>("/api/admin/recorders/pair", {base: customBase, name: customName.trim()}));
+                if (id === setupRequest.current && res) setCustomUrl(res.url);
+              } finally { setCustomBusy(false); }
+            }}>{lang === "en" ? "Generate pairing link" : "生成录音接入链接"}</Button>
+            {customUrl && <CopyBox text={customUrl} />}
+            <ol className="list-decimal space-y-2 pl-5">
+              <li>{lang === "en" ? "POST to the private link once within 10 minutes. Save server and recording_token securely on the client." : "10 分钟内向链接发送一次空 POST 请求。链接仅可兑换一次，请勿公开。客户端持久保存返回的 server 和 recording_token。"}</li>
+              <li>{lang === "en" ? "POST mono 16 kHz signed 16-bit little-endian PCM to the endpoint below. Use a unique 24-character lowercase hex ID per clip and the start time in Unix milliseconds." : "向以下接口 POST 单声道 16 kHz、16 位小端有符号原始 PCM。每段使用 24 位小写十六进制唯一 ID 和录音开始时的 Unix 毫秒时间戳。"}</li>
+            </ol>
+            <pre className="overflow-auto rounded-lg bg-[var(--bg-canvas)] p-3 text-xs">{"POST " + customBase + "/api/recordings\nAuthorization: Bearer <recording_token>\nContent-Type: application/octet-stream\nRecording-Id: <24-hex-digits>\nRecorded-At-Ms: <unix-ms>"}</pre>
+            <p>{lang === "en" ? "Up to 60 seconds per clip. HTTP 204 confirms receipt. Remove the device to revoke access." : "每段最长 60 秒。收到 204 表示已保存。可在已接入设备中移除并撤销上传权限。"}</p>
+            <Button onClick={goBackToDevices}>{t("已接入设备")} →</Button>
+          </div>
+        </Card>
       )}
 
       {/* Phone sub-page */}
@@ -2009,15 +1985,15 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             title={
               <span className="flex items-center gap-1.5">
                 <Smartphone className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
-                <span>{t("添加手机")}</span>
+                <span>{t("手机或电脑浏览器")}</span>
               </span>
             }
-            subtitle={t("生成一个只能上传音频的令牌和录音链接。用手机扫描二维码,在浏览器里打开即可录音。")}
+            subtitle={t("手机扫码或电脑打开链接配对。下次用同一浏览器打开书签即可录音。")}
           >
             {httpsBases.length > 0 && access.https_url ? (
               <div className="space-y-4">
                 <details className="lk-details">
-                  <summary className="break-all">{t("高级设置 · 手机名称与地址")} · {phoneName.trim() || "phone"} · {phoneBase}</summary>
+                  <summary className="break-all">{lang === "en" ? "Browser name and address" : "浏览器名称与地址"} · {phoneName.trim() || "phone"} · {phoneBase}</summary>
                   {httpsBases.length > 1 && <label className="block space-y-1.5">
                     <span className="text-sm font-medium">{t("录音接入 HTTPS 地址")}</span>
                     <select
@@ -2056,9 +2032,16 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 </div>
 
                 <p className="m-0 text-xs text-[var(--text-muted)]">
-                  {t("录音在手机端（/record）手动开始和停止，断网缓存仅保存在手机本地，恢复连接后自动补传（服务端不统计手机待传数量）。")}
+                  {t("请在个人浏览器中配对，上传凭证将保存在该浏览器。录音需手动开始，断网缓存恢复联网后可补传。")}
                 </p>
 
+                <CopyBox text={phoneBase + "/record"} label={lang === "en" ? "Bookmark after pairing" : "配对后可收藏的固定地址"} />
+                {returnQr?.base === phoneBase ? (
+                  <img src={returnQr.qr} width={180} height={180} alt="/record" />
+                ) : <Button size="sm" onClick={async () => {
+                  const result = await act(() => apiPost<{qr: string}>("/api/admin/phone/return", {base: phoneBase}));
+                  if (result) setReturnQr({base: phoneBase, qr: result.qr});
+                }}>{lang === "en" ? "Return QR code for paired browsers" : "显示已配对浏览器的回访二维码"}</Button>}
                 {phoneResult && (
                   <div className="space-y-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4">
                     <img
@@ -2068,9 +2051,9 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                       height={220}
                       className="h-56 w-56 rounded-lg border border-[var(--border-hairline)] bg-white p-2"
                     />
-                    <CopyBox text={phoneResult.url} label={t("或在手机上打开:")} />
+                    <CopyBox text={phoneResult.url} label={lang === "en" ? "First pairing link" : "首次配对链接"} />
                     <Banner tone="info">
-                      {lang === "en" ? "Single use, valid for 10 minutes. Older token links remain reusable until the device is removed below." : "新二维码 10 分钟内仅可兑换一次。旧版令牌二维码仍可重复使用，离开页面不会撤销。请在下方移除设备以撤销。"}
+                      {lang === "en" ? "First scan only. Redeem within 10 minutes in your usual browser." : "首次配对请用常用浏览器在 10 分钟内扫码，仅可兑换一次。"}
                     </Banner>
                     <Button size="sm" onClick={async () => {
                       const secret = new URLSearchParams(new URL(phoneResult.url).hash.slice(1)).get("pair");
@@ -2099,10 +2082,10 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
             )}
           </Card>
 
-          {phones.length > 0 && (
-            <Card title={t("已配对手机")}>
+          {phones.some(isPhoneToken) && (
+            <Card title={lang === "en" ? "Paired browsers" : "已配对浏览器"}>
               <div className="divide-y divide-[var(--border-hairline)]">
-                {phones.map((phone) => {
+                {phones.filter(isPhoneToken).map((phone) => {
                   const input = inputs.find((entry) => entry.name === phone.name);
                   return (
                     <div
@@ -2112,7 +2095,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="break-all font-medium">{phone.name}</span>
-                          <Badge>{t("手机上传令牌")}</Badge>
+                          <Badge>{t("录音上传令牌")}</Badge>
                           {captureDeviceBadges(input, { via: phone.via || null, seen: null, approved: null })}
                         </div>
                         {input?.last_audio_at && (

@@ -246,11 +246,6 @@ def test_tokens(admin: AdminService, rt: Runtime) -> None:
     assert again["token"] in again["clients"]["claude-code"]["command"]
 
 
-def test_device_approve_unknown_code(admin: AdminService) -> None:
-    with pytest.raises(InvalidInput):
-        admin.approve_device(AGENT, "000000")
-
-
 def test_general_settings(admin: AdminService, rt: Runtime) -> None:
     admin.set_general(AGENT, summarize_interval_minutes=5, audio_hours=48)
     assert rt.cfg.summarize_interval_minutes == 5 and rt.cfg.audio_hours == 48

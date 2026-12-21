@@ -1,8 +1,7 @@
-"""Tests for device-initiated pending voiceprint queue, ESP32 voice_sample WS/HTTP, and long-sentence enrollment."""
+"""Tests for device-initiated pending voiceprint queue, ESP32 HTTP voice samples, and long-sentence enrollment."""
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 from collections.abc import Iterator
@@ -19,7 +18,6 @@ from locket_server.app import Runtime, build_runtime, create_app
 from locket_server.asr import FakeASR
 from locket_server.audio import SAMPLE_RATE, from_float32, write_wav
 from locket_server.config import load_config
-from locket_server.opus import encode_opus
 from locket_server.speaker import FakeEmbedder
 from locket_server.store import SCHEMA_VERSION, Store
 
@@ -32,11 +30,6 @@ SYSINFO = {"application": {"name": "xiaozhi", "version": "2.0.5"}, "board": {"ty
 def tone(seconds: float, hz: float = 220.0) -> bytes:
     t = np.arange(int(SAMPLE_RATE * seconds)) / SAMPLE_RATE
     return from_float32(0.3 * np.sin(2 * np.pi * hz * t))
-
-
-def speech_packets(seconds: float, hz: float = 220.0) -> list[bytes]:
-    t = np.arange(int(SAMPLE_RATE * seconds)) / SAMPLE_RATE
-    return encode_opus((0.3 * np.sin(2 * np.pi * hz * t)).astype(np.float32), SAMPLE_RATE, rate=SAMPLE_RATE)
 
 
 @pytest.fixture(autouse=True)
@@ -74,11 +67,11 @@ def _pair_desktop(c: TestClient, platform: str = "macos", name: str = "desk") ->
     return res.json()
 
 
-def _pair_xiaozhi(c: TestClient, rt: Runtime, *, write_only: bool = False) -> str:
-    ota = c.post("/xiaozhi/ota/", json=SYSINFO, headers=XZ_HEADERS)
+def _pair_xiaozhi(c: TestClient, rt: Runtime) -> str:
+    secret = rt.store.create_device_setup_link()
+    ota = c.post(f"/xiaozhi/setup/{secret}/ota/", json=SYSINFO, headers=XZ_HEADERS)
     assert ota.status_code == 200, ota.text
     body = ota.json()
-    assert rt.store.approve_device(body["activation"]["code"], voice=not write_only) is not None
     return body["websocket"]["token"]
 
 
@@ -115,10 +108,10 @@ def test_voice_status_lists_desktop_and_xiaozhi_devices(rt: Runtime) -> None:
     voice = c.get("/api/admin/voice").json()
     assert voice["sample_text"] == VOICE_SAMPLE_TEXT
     assert voice["pending_voiceprints"] == []
-    assert "xiaozhi-000009" in voice["devices"]
+    assert "esp32-020000000009" in voice["devices"]
     assert cfg["name"] in voice["devices"]
     items = {item["name"]: item for item in voice["device_items"]}
-    assert items["xiaozhi-000009"] == {"name": "xiaozhi-000009", "kind": "xiaozhi", "online": False, "via": ""}
+    assert items["esp32-020000000009"] == {"name": "esp32-020000000009", "kind": "xiaozhi", "online": False, "via": ""}
     assert items[cfg["name"]] == {"name": cfg["name"], "kind": "macos", "online": True, "via": "local"}
 
 
@@ -232,7 +225,7 @@ def test_pending_voiceprint_computes_vector_on_confirm_when_uploaded_without_emb
     assert conf.json()["samples"][0]["label"] == "补提向量"
 
 
-def test_xiaozhi_http_and_ws_voice_sample_do_not_create_segments(rt: Runtime) -> None:
+def test_xiaozhi_http_voice_sample_do_not_create_segments(rt: Runtime) -> None:
     c = _client(rt)
     token = _pair_xiaozhi(c, rt)
     xz_auth = {**XZ_HEADERS, "Authorization": f"Bearer {token}"}
@@ -246,40 +239,12 @@ def test_xiaozhi_http_and_ws_voice_sample_do_not_create_segments(rt: Runtime) ->
     ).status_code == 401
     http_up = c.post("/xiaozhi/recording/voice-sample", content=tone(4, 310), headers=xz_auth)
     assert http_up.status_code == 200, http_up.text
-    assert http_up.json()["source"] == "xiaozhi-000009"
+    assert http_up.json()["source"] == "esp32-020000000009"
     assert http_up.json()["has_vector"] is True
-
-    # WebSocket start -> opus audio -> stop creates pending voiceprint and zero segments.
-    with c.websocket_connect("/xiaozhi/v1/", headers=xz_auth) as ws:
-        ws.send_text(json.dumps({"type": "hello", "version": 1, "transport": "websocket"}))
-        assert json.loads(ws.receive_text())["type"] == "hello"
-
-        # Cancel flow leaves no pending entry.
-        ws.send_text(json.dumps({"type": "voice_sample", "state": "start"}))
-        for pkt in speech_packets(2.0):
-            ws.send_bytes(pkt)
-        ws.send_text(json.dumps({"type": "voice_sample", "state": "cancel"}))
-
-        # Too-short flow returns error over WS.
-        ws.send_text(json.dumps({"type": "voice_sample", "state": "start"}))
-        for pkt in speech_packets(1.0):
-            ws.send_bytes(pkt)
-        ws.send_text(json.dumps({"type": "voice_sample", "state": "stop"}))
-        err_msg = json.loads(ws.receive_text())
-        assert err_msg["type"] == "voice_sample" and err_msg["status"] == "error"
-
-        # Valid 4s Opus capture succeeds over WS.
-        ws.send_text(json.dumps({"type": "voice_sample", "state": "start"}))
-        for pkt in speech_packets(4.0, 440.0):
-            ws.send_bytes(pkt)
-        ws.send_text(json.dumps({"type": "voice_sample", "state": "stop"}))
-        ok_msg = json.loads(ws.receive_text())
-        assert ok_msg["type"] == "voice_sample" and ok_msg["status"] == "ok"
-        assert ok_msg["source"] == "xiaozhi-000009" and ok_msg["has_vector"] is True
 
     assert rt.store.stats()["segments"] == 0
     pending = c.get("/api/admin/voice").json()["pending_voiceprints"]
-    assert [p["id"] for p in pending] == [ok_msg["pending_id"], http_up.json()["pending_id"]]
+    assert [p["id"] for p in pending] == [http_up.json()["pending_id"]]
     assert all(p["device_kind"] == "xiaozhi" for p in pending)
 
 

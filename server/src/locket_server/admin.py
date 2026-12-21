@@ -351,7 +351,7 @@ class AdminService:
         device_names = {device.name for device in devices}
         recorder_names = {
             token.name for token in tokens
-            if token.client in {"macos", "windows", "phone"}
+            if token.client in {"macos", "windows", "phone", "recorder"}
             or (not token.client and token.name.startswith("phone") and set(token.scopes) == {"write"})
         }
         agents = sum(
@@ -399,8 +399,7 @@ class AdminService:
                 "merge": {"enabled": cfg.merge.enabled, "min_similarity": cfg.merge.min_similarity},
                 "network": {"enabled": cfg.network_enabled, "path": "/ws/audio"},
                 "phone": {"path": "/record", "requires": "HTTPS 隧道和录音上传令牌"},
-                "xiaozhi": {"enabled": cfg.xiaozhi.enabled, "ota_path": "/xiaozhi/ota/",
-                            "wake_words": list(cfg.xiaozhi.wake_words)},  # fmt: skip
+                "esp32": {"enabled": cfg.xiaozhi.enabled, "setup_path": "/api/admin/devices/setup"},
             },
             "asr": self._asr_view(cfg),
             "llm": self._llm_view(cfg),
@@ -826,7 +825,7 @@ class AdminService:
         names = {s.name: s.kind for s in self.store.list_sources() if s.kind in {"device", "mic"}}
         names.update({d.name: "device" for d in self.store.list_devices(approved_only=True)})
         for tok in self.store.list_tokens():
-            if not tok.revoked_at and tok.client in {"macos", "windows", "phone"}:
+            if not tok.revoked_at and tok.client in {"macos", "windows", "phone", "recorder"}:
                 names.setdefault(tok.name, "device")
         names.update({n: s["kind"] for n, s in live.items()})
         out: list[dict[str, Any]] = []
@@ -1941,7 +1940,7 @@ class AdminService:
         self._admin(p)
         info = self._mine(p, name)
         if name in {d.name for d in self.store.list_devices()}:
-            raise InvalidInput("小智设备的令牌不能在这里重新生成,请让设备重新配对")
+            raise InvalidInput("ESP32 设备的令牌不能在这里重新生成,请让设备重新配对")
         if info.client in {"macos", "windows"}:
             raise InvalidInput("桌面录音令牌不能在这里重新生成,请在桌面端重新配置录音接入")
         # WP6:非 owner 轮换不得越权——新令牌权限必须仍是调用者权限的子集。
@@ -2271,13 +2270,13 @@ class AdminService:
             raise InvalidInput("ESP32 离线缓存由 LOCKET_XIAOZHI_CACHE_MINUTES 固定")
         return self._patch(p, "set_esp32_cache_minutes", {"xiaozhi.cache_minutes": minutes}, f"minutes={minutes}")
 
-    def create_device_setup(self, p: Principal, base: str, *, voice: bool = False) -> dict[str, Any]:
-        self._owner(p, "生成小智配网地址")
+    def create_device_setup(self, p: Principal, base: str) -> dict[str, Any]:
+        self._owner(p, "生成 ESP32 配网地址")
         if not self.rt.cfg.xiaozhi.enabled:
-            raise InvalidInput("请先启用小智设备接入")
+            raise InvalidInput("请先启用 ESP32 设备接入")
         if base not in self.access_status(p)["xiaozhi_setup_bases"]:
             raise InvalidInput("请从已启用的局域网或公网接入地址中选择")
-        secret = self.store.create_device_setup_link(voice=voice)
+        secret = self.store.create_device_setup_link()
         self.store.add_admin_log(p.name, "create_device_setup")
         return {"url": f"{base}/xiaozhi/setup/{secret}/ota/", "setup_id": hashlib.sha256(secret.encode()).hexdigest()}
 
@@ -2294,18 +2293,6 @@ class AdminService:
         audio = current.get("last_audio_at")
         return {**result, "online": bool(current.get("online")),
                 "audio_received": bool(audio and audio >= result["approved_at"])}
-
-    def approve_device(self, p: Principal, code: str, *, voice: bool = False) -> dict[str, Any]:
-        if "device:manage" not in p.scopes:
-            self._admin(p)
-        code = (code or "").strip()
-        if not re.fullmatch(r"\d{6}", code):
-            raise InvalidInput("激活码是设备屏幕上显示的 6 位数字")
-        device = self.store.approve_device(code, voice=voice)
-        if device is None:
-            raise InvalidInput("没有找到这个激活码。请确认设备屏幕上显示的是最新的激活码。")
-        self.store.add_admin_log(p.name, "approve_device", f"name={device.name}")
-        return {"ok": True, "device": asdict(device)}
 
     def remove_device(self, p: Principal, name: str) -> dict[str, Any]:
         if "device:manage" not in p.scopes:
@@ -2834,8 +2821,7 @@ class AdminService:
         if not changes:
             raise InvalidInput("请选择场景、功能或播报终端")
         if narrators is not None:
-            known = {"desktop", *self.rt.cfg.features.narrators,
-                     *("esp32:" + d.device_id for d in self.store.list_devices(approved_only=True))}
+            known = {"desktop", *self.rt.cfg.features.narrators}
             if set(narrators) - known:
                 raise InvalidInput("请选择已配对的终端")
         with self._feature_lock:
@@ -3630,6 +3616,27 @@ class AdminService:
         """名称在表里唯一(含已吊销的令牌),被占用时依次加 -2、-3……"""
         return self.store.free_token_name(base)
 
+    def create_recorder_pairing(self, p: Principal, name: str, base: str) -> dict[str, Any]:
+        self._owner(p, "添加通用录音设备")
+        name = name.strip()
+        if name and not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", name):
+            raise InvalidInput("设备名称只能包含字母、数字、下划线和短横线，最多 24 个字符")
+        via = next((b["via"] for b in self.access_status(p)["desktop_bases"] if b["url"] == base), None)
+        if not via:
+            raise InvalidInput("请选择一个已启用的客户端接入地址")
+        secret = self.store.create_desktop_pairing_link(
+            platform="recorder", name=name, base=base, via=via, console=False, created_by=p.name)
+        self.store.add_admin_log(p.name, "create_recorder_pairing", f"via={via}")
+        return {"url": f"{base}/api/recordings/pair/{secret}", "expires_in_minutes": 10}
+
+    def phone_return_qr(self, p: Principal, base: str) -> dict[str, str]:
+        self._owner(p, "获取浏览器录音回访地址")
+        if not base.startswith("https://") or not any(
+            item["url"] == base for item in self.access_status(p)["desktop_bases"]
+        ):
+            raise InvalidInput("请选择已启用的 HTTPS 接入地址")
+        return {"qr": _qr_data_uri(f"{base}/record")}
+
     def add_phone(self, p: Principal, name: str, base: str = "") -> dict[str, Any]:
         """手机链接仅携带限时单次兑换码。"""
         self._owner(p, "添加手机")
@@ -4109,7 +4116,7 @@ class AdminService:
             scopes = [s for s in str(row["scopes"] or "").split(",") if s]
             client = str(row["client"] or "")
             name = str(row["name"] or "")
-            if "owner" in scopes or name in devices or client in {"macos", "windows", "phone", "desktop-console"}:
+            if "owner" in scopes or name in devices or client in {"macos", "windows", "phone", "recorder", "desktop-console"}:
                 continue
             if not client and name.startswith("phone") and set(scopes) == {"write"}:
                 continue

@@ -25,7 +25,7 @@ For setup, see the [installer](#native-backend-installer), [management guide](sk
 
 - **Hand work across AI clients.** Use MCP to share project progress, decisions, blockers, and next steps, or to read and write authorized memory categories. This works without enabling audio capture.
 - **Find files by source and date.** Manually scan a registered directory with `locket inputs`. Filter authorized JPEG and PNG events by capture date or import time over MCP. Reading originals requires a separate grant.
-- **Capture speech.** Use your computer microphone, the macOS or Windows recorder, a phone browser over HTTPS, a compatible xiaozhi or ESP32 device, an audio file, or a custom PCM stream. The desktop and phone recorders can buffer short outages and upload later.
+- **Capture speech.** Use your computer microphone, the macOS or Windows recorder, a phone browser over HTTPS, an ESP32 recorder, an audio file, or a custom PCM stream. The desktop and phone recorders can buffer short outages and upload later.
 - **Build a searchable journal.** Turn transcripts into conversation summaries, decisions, commitments, and a profile. Browse by date, topic, person, or source. Keep notes, correct memories, and restore earlier revisions. Configure a local or cloud language model for automatic organization and Q&A.
 - **Run it on your own system.** Use a native macOS, Windows, or Linux service or deploy with Docker. Back up SQLite for project history, use JSON archives for selected memories, transcripts, voiceprints, and settings, and move audio files separately. See the [complete capabilities guide (Chinese)](docs/CAPABILITIES.zh-CN.md).
 
@@ -35,7 +35,7 @@ For setup, see the [installer](#native-backend-installer), [management guide](sk
 |---|---|
 | **OS & Deployment** | **macOS** (Apple Silicon / Intel native), **Windows 11** (native logon background service without console window), **Linux** (systemd user service), **Docker** (cross-platform compose deployment) |
 | **Releases & Auto-Update** | Official GitHub Releases starting at **`v1.0.0`**. Native deployments check GitHub every 6h and support **one-click update** in the TopBar / **System** page (SHA-256 verification, pre-update backup, retained rollback snapshots; preserves `data/`, `locket.toml`, `.env`, `.venv/`, local models; optional mirror prefix). Docker deployments display the `docker compose` upgrade command. |
-| **Audio Inputs** | Laptop mic (`sources.mic.auto_start` defaults to `false`, opt-in), phone browser (QR code over HTTPS), xiaozhi official firmware & ESP32-S3 Cube recording firmware, custom PCM WebSocket (`/ws/audio`), audio file ingestion; supports simultaneous sources, **per-input pause**, and **automatic overlap deduplication** (`heard_by`) |
+| **Audio Inputs** | Laptop mic (`sources.mic.auto_start` defaults to `false`, opt-in), phone browser (QR code over HTTPS), custom HTTP uploads and ESP32-S3 Cube recording firmware, custom PCM WebSocket (`/ws/audio`), audio file ingestion; supports simultaneous sources, **per-input pause**, and **automatic overlap deduplication** (`heard_by`) |
 | **Speech & Voiceprint** | Transcription scenarios automatically prepare local ASR and speaker labeling. Options include **SenseVoiceSmall-int8** (Mandarin/Cantonese/English/Japanese/Korean) or **Faster Whisper** models, plus opt-in cloud ASR; local **CAM++** speaker recognition with both general and device-specific voice samples |
 | **Models & search** | Use compatible local or cloud language models by task. Keyword search works independently. Semantic search accepts the recommended encoder or a compatible local ONNX directory. |
 | **Supported MCP Clients** | Guided setup for **Kiro, Claude Code, Cursor, VS Code, Codex, Antigravity, WorkBuddy, Doubao Work, Xiaodou, Muse, OpenClaw, DeepSeek Harness, Hermes, Windsurf, Trae, Gemini CLI, Cherry Studio**, plus **universal Streamable HTTP & stdio** MCP instructions |
@@ -189,7 +189,7 @@ uv run --no-sync locket serve
 
 The commands above install the core service. For meeting transcription, run `uv run --no-sync locket features --scenes agent meetings --install` in `server`, restart the service, then select a local model or configure cloud transcription. Add `--enable mic` for a host microphone (Linux also needs `libportaudio2`). Add `--semantic-runtime` for semantic search. This CLI command installs runtimes only. Apply the recommended settings in the console to prepare missing models.
 
-Narration defaults to off. Enable the console or individual approved ESP32 devices separately. Console playback works independently of recording and voiceprints. Pairing a device leaves narration off. Inspect selections with `uv run --no-sync locket features` and task endpoints with `uv run --no-sync locket model-routes`.
+Narration defaults to off. Enable playback in the console. Console playback works independently of recording and voiceprints. Pairing a device leaves narration off. Inspect selections with `uv run --no-sync locket features` and task endpoints with `uv run --no-sync locket model-routes`.
 
 ### First-run configuration
 
@@ -257,14 +257,14 @@ Without a browser (e.g., Docker), manage connections via CLI (`docker compose ex
 | Claude Code | `cp -r skills/locket ~/.claude/skills/` | `Copy-Item -Recurse skills\locket $HOME\.claude\skills\` |
 | Codex / Antigravity / other Agent Skills clients | `cp -r skills/locket ~/.agents/skills/` | `Copy-Item -Recurse skills\locket $HOME\.agents\skills\` |
 
-## Phone, Xiaozhi, and ESP32
+## Browser, custom recorder, and ESP32
 
 Open **Features → Terminals** in the console:
 
-- **Add Phone**: configure HTTPS access and scan the single-use QR code within ten minutes. Remove a paired phone from the device list to revoke access. Older token links remain reusable until revoked.
+- **Phone or desktop browser**. Scan or open the HTTPS pairing link within ten minutes. Bookmark the clean `/record` URL. Return in the same browser via bookmark or return QR code and start recording manually. Clearing site data requires a new pairing.
 - **Journal search**: enter a keyword in the command palette and press Enter to search facts, memories, transcripts, raw materials and enabled source records you can access. Open a recording summary to read corrections alongside the original transcript.
-- **Add Xiaozhi.** Enable device input and pair via the setup URL or LAN activation code. Spoken answers require read access, a configured Q&A model and narration enabled for that device.
-- **Add ESP32**: flash the [Xiaozhi Cube ESP32-S3 16 MB recording firmware](firmware/esp32s3-xingzhi-cube-1.54tft-wifi/), monitor connection status and segment upload state in the console, and configure device offline cache limits (`ESP32_CACHE_MAX_MINUTES`).
+- **Custom recorder**. POST to the single-use link within ten minutes. Store the upload token on the client and follow the [audio upload API](docs/API_CONTRACT.md#recordings). Remove the device to revoke access.
+- **Add ESP32**: we recommend agent-assisted flashing. See the [Xiaozhi Cube ESP32-S3 16 MB recording firmware](firmware/esp32s3-xingzhi-cube-1.54tft-wifi/), monitor connection status and segment upload state in the console, and configure device offline cache limits (`ESP32_CACHE_MAX_MINUTES`).
 - **Custom Audio**: stream 16 kHz, 16-bit mono PCM to `/ws/audio` with a write-scoped token.
 
 ### Public Access Protection
@@ -309,7 +309,7 @@ Open `http://localhost:8765/` and sign in with the `owner` token. Data, models, 
 ### Docker networking and device setup
 
 - **Console access**: Publishes port `8765` by default; if remapped on the host, use the mapped host port across browsers, devices, and tunnels.
-- **LAN pairing**: Set your Docker host's LAN URL (e.g. `http://192.168.1.20:8765`) under **Network Access → LAN access**, then generate one-time setup links for Xiaozhi or ESP32.
+- **LAN pairing**: Set your Docker host's LAN URL (e.g. `http://192.168.1.20:8765`) under **Network Access → LAN access**, then generate one-time setup links for ESP32.
 - **Public pairing**: Enable **Public Access Protection** (or `LOCKET_ACCESS_REQUIRE_TOKEN=true`), forward Tailscale Funnel (e.g. `tailscale funnel --bg --https=8443 http://127.0.0.1:8765`) or an HTTPS proxy, save the public URL in **Network Access → Remote access over HTTPS**, and use it for phone QR codes and remote devices.
 - **Persistence**: Console URLs save to `/data/locket.toml` immediately; `LOCKET_ACCESS_DOCKER_LAN_URL` and `LOCKET_ACCESS_PUBLIC_URL` in `locket.env` take precedence.
 

@@ -249,7 +249,8 @@ async def test_admin_tools_only_with_admin_service(service: MemoryService, store
         assert "get_settings" not in {t.name for t in (await client.list_tools()).tools}
     async with Client(admin_mcp(Principal("a", frozenset({"read", "admin"})))) as client:
         names = {t.name for t in (await client.list_tools()).tools}
-    assert {"get_settings", "pause_listening", "set_mic", "set_asr", "use_llm", "approve_device"} <= names
+    assert {"get_settings", "pause_listening", "set_mic", "set_asr", "use_llm", "list_devices"} <= names
+    assert "approve_device" not in names
     assert not {"configure_llm", "add_token", "test_llm"} & names  # 本人专属操作不暴露给 Agent
 
 

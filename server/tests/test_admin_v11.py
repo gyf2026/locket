@@ -770,3 +770,28 @@ def test_concurrent_phone_claims_are_exclusive(rt):
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda _: rt.store.claim_desktop_pairing_link(secret, phone=True), range(4)))
     assert sum(bool(result) for result in results) == 1
+
+
+def test_custom_recorder_pairing_upload_and_revocation(rt: Runtime) -> None:
+    c = local(rt)
+    base = c.get("/api/admin/access").json()["desktop_bases"][0]["url"]
+    endpoint = "/api/admin/recorders/pair"
+    expired = rt.store.create_desktop_pairing_link(platform="recorder", name="", base=base,
+        via="local", console=False, created_by="owner", ttl_minutes=-1)
+    assert c.post(f"/api/recordings/pair/{expired}").status_code == 404
+    assert c.post(endpoint, headers=W, json={"base": "https://untrusted.invalid"}).status_code == 400
+    link = c.post(endpoint, headers=W, json={"base": base, "name": "studio", "console": True}).json()
+    assert link["expires_in_minutes"] == 10
+    path = link["url"].removeprefix(base)
+    assert c.get(path).status_code in (404, 405)
+    config = c.post(path).json()
+    assert c.post(path).status_code == 404
+    assert config["name"] == "recorder-studio" and "console_token" not in config
+    token = config["recording_token"]
+    assert rt.store.verify_token(token).scopes == {"transcript:write"}
+    headers = {"Authorization": f"Bearer {token}", "Recording-Id": "0123456789abcdef01234567",
+               "Recorded-At-Ms": "1767225600000"}
+    assert c.post(endpoint, headers=W | headers, json={"base": base}).status_code == 403
+    assert c.post("/api/recordings", headers=headers, content=bytes(32000)).status_code == 204
+    assert c.post("/api/admin/tokens/revoke", headers=W, json={"name": config["name"]}).status_code == 200
+    assert c.get("/api/recordings/status", headers=headers).status_code == 401

@@ -1569,11 +1569,6 @@ export function MediaPanel({ live, active, section = "search" }: { live: LiveSta
     audio.current?.pause();
     try {
       await act(async () => {
-        if (target !== "desktop") {
-          await apiPost("/api/admin/narrate/device", {terminal: target, text: sample});
-          toast(lang === "en" ? "Audio sent. Check playback on the selected device." : "音频已发送，请在所选终端核对是否听到。");
-          return;
-        }
         const { wav } = await apiPost<{ wav: string }>("/api/admin/narrate", { text: sample });
         if (audio.current) {
           audio.current.src = "data:audio/wav;base64," + wav;
@@ -1604,7 +1599,7 @@ export function MediaPanel({ live, active, section = "search" }: { live: LiveSta
     search?.total_bytes && search.total_bytes > 0
       ? Math.min(99, Math.floor((100 * (search.done_bytes ?? 0)) / search.total_bytes))
       : 0;
-  const terminals = [{ id: "desktop", name: t("控制台朗读") }, ...(features?.devices ?? [])];
+  const terminals = [{ id: "desktop", name: t("控制台朗读") }];
 
   return (
     <div className="space-y-4">
@@ -1747,12 +1742,7 @@ export function MediaPanel({ live, active, section = "search" }: { live: LiveSta
                 />
               ))}
             </div>
-            {features.devices.length === 0 && (
-              <p className="m-0 text-xs text-[var(--text-muted)]">
-                {t("当前没有已批准的硬件播报设备。")}
-              </p>
-            )}
-            {features.narrators.length > 0 && (
+            {features.narrators.includes("desktop") && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <select className="lk-input max-w-full" aria-label={t("播报终端")} value={target} onChange={e => setTarget(e.target.value)}>
                   <option value="">{lang === "en" ? "Choose playback device" : "选择试听终端"}</option>

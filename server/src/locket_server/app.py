@@ -225,8 +225,6 @@ class Runtime:
                 self.work_organizer.chat = organizer
             if self.context_organizer is not None:
                 self.context_organizer.chat = organizer
-            if self.hub is not None:
-                self.hub.set_chat(ask_chat)
             new_ids = {id(c) for c in (chat, ask_chat, insights_chat, summary, organizer) if c is not None}
             seen_closed: set[int] = set()
             for old_c in old_clients:
@@ -289,7 +287,7 @@ class Runtime:
         if self.cfg.data_dir != base.data_dir:
             notes.append("数据目录")
         if self.cfg.xiaozhi.enabled != base.xiaozhi.enabled:
-            notes.append("小智设备接入开关")
+            notes.append("ESP32 设备接入开关")
         return notes
 
 
@@ -800,7 +798,7 @@ def startup_banner(rt: Runtime, now: datetime | None = None) -> list[str]:
             lines.append(tr("提示: 当前只监听本机。局域网设备要接入,在管理后台「网络接入」页打开「允许局域网设备接入」",
                             "Note: listening on this computer only. To let LAN devices in, turn on \"Allow LAN devices\" on the console's Network access page"))
     if cfg.xiaozhi.enabled:
-        lines.append(tr("小智设备: 配网时把 OTA 地址填成 ", "xiaozhi device: set the OTA URL to ") + f"http://<LAN IP>:{cfg.server.port}/xiaozhi/ota/")
+        lines.append(tr("ESP32 请在控制台生成一次性配网地址", "Generate an ESP32 setup link in the console"))
     if not rt.store.list_tokens():
         lines.append(tr("还没有令牌。设备和 Agent 接入前,在管理后台「Agent 与令牌」页创建,或运行: locket token add <名称> --scope read,write",
                         "No tokens yet. Before connecting devices or agents, create one on the console's Agents & tokens page, or run: locket token add <name> --scope read,write"))

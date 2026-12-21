@@ -13,7 +13,7 @@ flowchart LR
   subgraph Inputs
     MIC[Laptop mic<br/>sounddevice]
     PHONE[Phone browser<br/>/record, AudioWorklet]
-    ESP[ESP32<br/>xiaozhi firmware, Opus]
+    ESP[ESP32<br/>Locket firmware, PCM]
     DEV[Other device<br/>PCM over WebSocket]
     FILE[Audio file]
     DIR[Local or mounted directory]
@@ -41,7 +41,7 @@ flowchart LR
   MIC --> SEG
   PHONE -->|HTTPS /api/recordings| ASR
   DEV -->|ws /ws/audio| SEG
-  ESP -->|/xiaozhi/v1| SEG
+  ESP -->|/xiaozhi/recording/| SEG
   FILE --> SEG
   DIR -->|local CLI| META --> DB
   DB --- ACCESS
@@ -72,13 +72,13 @@ flowchart LR
 
 The [component registry](../server/src/locket_server/plugins.py) describes dependencies and status. [LazyResource](../server/src/locket_server/lifecycle.py) coordinates loading and releasing resources for speech recognition, speaker identification, text encoders and narration. Scene recommendations and explicit selections in [features.py](../server/src/locket_server/features.py) determine which components run. Component selection, installed libraries, available model files and authorization are separate checks. The native installer and CLI can install optional libraries without fetching weights. Container builds select extras at build time.
 
-Narration defaults to off. The owner can enable the console channel or individual approved ESP32 devices. The [narration service](../server/src/locket_server/narration.py) creates a shared synthesizer on demand and discards it when reconfigured. Recording and speaker identification can operate without narration.
+Narration defaults to off. The owner can enable the console channel. The [narration service](../server/src/locket_server/narration.py) creates a shared synthesizer on demand and discards it when reconfigured. Recording and speaker identification can operate without narration.
 
 Questions use the default language model. Summary, organization and explicit dimension extraction can each use a separate endpoint. Cloud overrides require consent. [Model probes](../server/src/locket_server/model_routes.py) send synthetic prompts only on request and never execute returned tool calls. Probe failures do not switch providers.
 
 ## Audio and memory pipeline
 
-1. **Capture.** Each source yields 16 kHz 16-bit mono PCM. The laptop mic is managed by `SourceManager` (start, pause, switch device at runtime). The phone and desktop send bounded PCM clips using `/api/recordings` with an upload token, recording ID and capture time. Other streaming clients can connect over WebSocket with a recording upload token. xiaozhi devices speak their own protocol (OTA config, activation code pairing, Opus frames), implemented server-side so the standard firmware can connect alongside supported recorder builds.
+1. **Capture.** Each source yields 16 kHz 16-bit mono PCM. The laptop mic is managed by `SourceManager` (start, pause, switch device at runtime). The phone and desktop send bounded PCM clips using `/api/recordings` with an upload token, recording ID and capture time. Other streaming clients can connect over WebSocket with a recording upload token. ESP32 recorder firmware uses single-use setup links and HTTP PCM uploads. Custom recorders exchange a pairing link for an upload token and use the same upload API as browsers.
 2. **Segment.** An energy VAD cuts speech at pauses (≥0.8 s) or at 30 s. Each segment is saved as a WAV file (kept 24 h) and queued.
 3. **Transcribe.** The transcription worker starts on demand. The local SenseVoiceSmall-int8 option uses sherpa-onnx and aligns its token timestamps to the original audio for speaker labeling. SenseVoice and the optional faster-whisper models use the bundled Silero VAD.
 4. **Label speakers when enabled.** CAM++ compares 1.5-second voiced windows with enrolled samples. The matcher orders samples by recording source, general samples and other devices. It compares each person’s strongest compatible score and rejects ambiguous matches across people. Unmatched voices get temporary speaker numbers within the recording, and ASR timestamps align the labels with the text.

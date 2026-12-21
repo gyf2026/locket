@@ -40,7 +40,7 @@ Handoffs and insights can include authorized evidence. Turning off insights disa
 
 ## Your controls
 
-- **Pause recording and pause reception**. Pausing on the phone or desktop closes that microphone. Pausing reception in the console rejects new uploads. When the phone or desktop detects this pause, it closes its microphone and waits for you to resume recording on that device. Already queued clips can upload after reception resumes. To stop a xiaozhi device's microphone, use its own controls. Reception stays paused across service restarts until you resume it.
+- **Pause recording and pause reception**. Pausing on the phone or desktop closes that microphone. Pausing reception in the console rejects new uploads. When the phone or desktop detects this pause, it closes its microphone and waits for you to resume recording on that device. Already queued clips can upload after reception resumes. To stop the ESP32 Cube’s microphone, use its own controls. Reception stays paused across service restarts until you resume it.
 - **Overlapping inputs**: when several inputs hear the same speech, Locket keeps the more complete transcript and deletes the duplicate transcript and its audio file (the kept one notes who else heard it). Turn this off on the Inputs page to keep every copy.
 - **Access and synchronization.** Each connection has its own category and resource limits. Reads are on demand by default. A baseline requires a pending action and `sync:initial` or `admin`, within existing read scopes. History backfill is separate and excludes speech transcripts. Unrestricted memory write access allows original user messages up to 500 characters during backfill and incremental sync. Longer inputs and Agent replies are summarized. Cloud organization sends these materials to the configured model. Sensitive facts and directory access need additional grants. Revoking access cannot recall copies already shared. Share only the changes and evidence needed for a handoff. Keep full chats, credentials and tool logs out of reports. Past requests do not authorize new external actions.
 - **Token storage.** The database contains SHA-256 verification hashes and recoverable tokens. Encryption at rest requires SQLCipher. Portable JSON exports exclude tokens. Protect the database, snapshots and keys.
@@ -60,7 +60,7 @@ Handoffs and insights can include authorized evidence. Turning off insights disa
   - **Tailscale Funnel**: reachable by anyone who knows the address; you must confirm before turning it on. Requests still need a token.
   - Other tunnels: you set them up yourself and enter the URL in the console.
 - Locket only adds and removes its own Tailscale Serve entry and never changes your other Serve or Funnel configuration.
-- The link created by "Add phone" contains an upload-only token after the `#`. Browsers never send that part to the server, so it doesn't show up in proxy logs. Treat the link like a password and revoke the token on the Agents & tokens page when you're done.
+- Browser pairing codes expire in ten minutes and work once. The site stores the upload token in localStorage. Anyone sharing the browser profile can use it. Bookmark only `/record`. Upload or export cached audio before forgetting the local credential. Remove the device in the console to revoke it. Keep custom recorder pairing paths out of proxy logs.
 - During an interruption, the phone recording page can retain up to about five minutes of audio for its current pairing in the browser’s IndexedDB. Acknowledged uploads are removed from the cache. Rejected clips (400, 409, 413) count toward the same limit and can be exported as WAV, retried or deleted with the original pairing. When opening the recording queue, the page clears clips older than 24 hours. Clearing this site’s browser data also clears its recordings. Closing the tab stops capture.
 
 ## Backups & database encryption
@@ -85,4 +85,4 @@ Handoffs and insights can include authorized evidence. Turning off insights disa
 
 ## Other people's privacy
 
-The device may record people around you. Many places require consent before recording. Tell people when it's appropriate, or pause listening. A xiaozhi device shows its listening state on screen; when the laptop mic is in use, the operating system shows its mic indicator.
+The device may record people around you. Many places require consent before recording. Tell people when it's appropriate, or pause listening. The ESP32 Cube shows its listening state on screen; when the laptop mic is in use, the operating system shows its mic indicator.

@@ -74,7 +74,7 @@ DEFAULTS: dict[str, Any] = {
     "speaker": {
         "enabled": True,
         "threshold": 0.7,
-        "source_thresholds": {"xiaozhi": 0.55},
+        "source_thresholds": {"xiaozhi": 0.55, "esp32-": 0.55},
         "model_url": DEFAULT_SPEAKER_MODEL_URL,
         "segmentation_model_url": DEFAULT_SEGMENTATION_MODEL_URL,
     },

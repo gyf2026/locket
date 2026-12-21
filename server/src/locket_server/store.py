@@ -3704,14 +3704,14 @@ class Store:
             " AND (code_expires_at IS NULL OR code_expires_at <= ?)", (now,),
         )
 
-    def create_device_setup_link(self, ttl_minutes: int = 10, *, voice: bool = False) -> str:
+    def create_device_setup_link(self, ttl_minutes: int = 10) -> str:
         secret = secrets.token_urlsafe(24)
         now = utcnow()
         with self._tx() as c:
             c.execute("DELETE FROM device_setup_links WHERE device_id IS NULL AND expires_at <= ?", (to_iso(now),))
             c.execute(
                 "INSERT INTO device_setup_links(hash, expires_at, voice) VALUES (?, ?, ?)",
-                (_hash_token(secret), to_iso(now + timedelta(minutes=ttl_minutes)), int(voice)),
+                (_hash_token(secret), to_iso(now + timedelta(minutes=ttl_minutes)), 0),
             )
         return secret
 
@@ -3757,7 +3757,7 @@ class Store:
                 "INSERT INTO tokens(name, hash, scopes, created_at, client) VALUES (?, ?, ?, ?, 'xiaozhi')"
                 " ON CONFLICT(name) DO UPDATE SET hash = excluded.hash, scopes = excluded.scopes,"
                 " created_at = excluded.created_at, revoked_at = NULL, client = excluded.client",
-                (name, _hash_token(token), "read,write" if link["voice"] else "write", now),
+                (name, _hash_token(token), "transcript:write", now),
             )
             c.execute("DELETE FROM device_setup_links WHERE device_id = ?", (device_id,))
             c.execute("UPDATE device_setup_links SET device_id = ?, client_id = ? WHERE hash = ?", (device_id, client_id, key))
@@ -3936,7 +3936,7 @@ class Store:
 
     @staticmethod
     def _new_setup_device_name(c: sqlite3.Connection, device_id: str) -> str:
-        base = "xiaozhi-" + device_id.replace(":", "")
+        base = "esp32-" + device_id.replace(":", "")
         name = base
         occupied = _occupied_names(c)
         while name_key(name) in occupied or c.execute("SELECT 1 FROM tokens WHERE name=?", (name,)).fetchone() or (

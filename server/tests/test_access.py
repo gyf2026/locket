@@ -206,6 +206,13 @@ def test_add_phone(rt: Runtime) -> None:
     admin.set_public_url(OWNER, "https://locket.example.com")
     with pytest.raises(OwnerOnly):
         admin.add_phone(AGENT, "iphone")
+    base = "https://locket.example.com"
+    with pytest.raises(OwnerOnly):
+        admin.phone_return_qr(AGENT, base)
+    with pytest.raises(InvalidInput):
+        admin.phone_return_qr(OWNER, "https://other.invalid")
+    from locket_server.admin import _qr_data_uri
+    assert admin.phone_return_qr(OWNER, base)["qr"] == _qr_data_uri(base + "/record")
     r = admin.add_phone(OWNER, "iphone")
     assert r["name"] == "phone-iphone"
     assert r["url"].startswith("https://locket.example.com/record#pair=")

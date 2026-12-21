@@ -415,7 +415,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
     if (!sample.source) return t("浏览器麦克风");
     if (sample.label === "转写确认") return t("转写长句标记");
     const devKind = deviceItemsMap[sample.source]?.kind;
-    if (devKind === "xiaozhi") return t("小智 / ESP32 录制");
+    if (devKind === "xiaozhi") return t("ESP32 录制");
     if (devKind === "macos" || devKind === "windows") return t("桌面客户端录制");
     return t("设备录音录入");
   };
@@ -1258,7 +1258,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                 {t("标准朗读文字")}
               </span>
               <span className="text-xs text-[var(--text-muted)]">
-                {t("适用于桌面客户端、小智 / ESP32 长按及浏览器麦克风录入；周围尽量安静，仅单人说话。")}
+                {t("适用于桌面客户端、ESP32 长按及浏览器麦克风录入；周围尽量安静，仅单人说话。")}
               </span>
             </div>
             <blockquote className="m-0 rounded-lg border-l-4 border-[var(--accent)] bg-[var(--bg-secondary)]/60 px-4 py-3 text-sm leading-relaxed text-[var(--text-primary)]">
@@ -1364,7 +1364,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                       }}
                       options={[
                         { value: "desktop", label: t("桌面客户端") },
-                        { value: "hardware", label: t("小智 / ESP32") },
+                        { value: "hardware", label: t("ESP32") },
                         { value: "transcript", label: t("已有转写") },
                         { value: "browser", label: t("浏览器录音") },
                         { value: "history", label: t("历史录音") },
@@ -1416,7 +1416,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
                             <Radio className="h-4 w-4 text-[var(--accent-fg)]" aria-hidden="true" />
-                            <span>{t("小智 / ESP32 设备")}</span>
+                            <span>{t("ESP32 设备")}</span>
                           </span>
                           <Badge>{t("长按录制")}</Badge>
                         </div>
@@ -1679,7 +1679,7 @@ export function CaptureView({ section: activeTab, live, visible = true }: Captur
                     <EmptyState
                       title={t("暂无待确认声纹")}
                       description={t(
-                        "通过桌面客户端点击「录制声纹」或长按小智/ESP32 按钮录制上传后，将出现在这里。",
+                        "通过桌面客户端点击「录制声纹」或长按ESP32 按钮录制上传后，将出现在这里。",
                       )}
                       className="py-6"
                     />

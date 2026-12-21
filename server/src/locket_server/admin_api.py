@@ -49,7 +49,7 @@ from .ingest import bearer_token
 from .permissions import describe_permissions, has_any_read, has_scope
 from .service import InvalidInput, MemoryService, PermissionDenied
 from .store import Principal, Store
-from .xiaozhi import is_local_request
+from .network import is_local_request
 
 LOOPBACK_NAMES = {"localhost", "127.0.0.1", "[::1]"}
 # 状态流每 2 秒推一次;同时开着的多个页面共用这份时间内的同一份快照,不各算一遍。
@@ -680,7 +680,6 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/profile/facts/delete", lambda p, b: a.delete_profile_fact(p, _int(b, "id"))),
         ("GET", "/devices", lambda p, b: a.list_devices(p)),
         ("POST", "/devices/setup/status", lambda p, b: a.device_setup_status(p, _str(b, "setup_id") or "")),
-        ("POST", "/devices/approve", lambda p, b: a.approve_device(p, str(b.get("code", "")), voice=bool(_bool(b, "voice")))),
         ("POST", "/devices/remove", lambda p, b: a.remove_device(p, str(b.get("name", "")))),
         ("GET", "/voice", lambda p, b: a.voice_status(p)),
         ("POST", "/voice/capture/start", lambda p, b: a.start_voice_capture(p, str(b.get("device") or ""))),
@@ -762,6 +761,7 @@ def admin_routes(admin: AdminService, service: MemoryService) -> list[tuple[str,
         ("POST", "/access/docker_lan_url", lambda p, b: a.set_docker_lan_url(p, _str(b, "url") or "")),
         ("POST", "/desktop/revoke", lambda p, b: a.revoke_desktop_recorder(p, _str(b, "name") or "")),
         ("POST", "/access/public_url", lambda p, b: a.set_public_url(p, str(b.get("url", "")))),
+        ("POST", "/phone/return", lambda p, b: a.phone_return_qr(p, _str(b, "base") or "")),
         ("POST", "/phone/cancel", lambda p, b: a.cancel_phone(p, str(b.get("secret", "")))),
         ("POST", "/phone", lambda p, b: a.add_phone(p, str(b.get("name", "")), _str(b, "base") or "")),
         ("POST", "/restart", lambda p, b: a.restart(p, _str(b, "mode") or "reload")),
@@ -894,34 +894,6 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
     @router.delete("/api/admin/evidence/links/{link_id}", include_in_schema=False)
     async def evidence_link_delete(request: Request, link_id: str) -> Response:
         return await _call(request, store, lambda p, _: admin.delete_evidence_link(p, link_id), True)
-
-    @router.post("/api/admin/narrate/device", include_in_schema=False)
-    async def test_device_output(request: Request) -> Response:
-        async def send(p, body):
-            admin._owner(p, "终端试听")
-            target = _str(body, "terminal") or ""
-            text = (_str(body, "text") or "").strip()
-            hub = admin.rt.hub
-            if not target.startswith("esp32:") or not 1 <= len(text) <= 500:
-                raise InvalidInput("请选择播报终端并输入 1 至 500 字")
-            if not hub or target not in hub.narration.terminals or not hub.enabled("devices"):
-                raise InvalidInput("终端播报未启用")
-            approved = {d.name for d in store.list_devices(approved_only=True)}
-            conn = next((v for k, v in hub.connections.items() if k in approved and v.terminal == target), None)
-            if not conn or conn.speaking is not None:
-                raise InvalidInput("终端未连接或正在播报")
-            task = asyncio.create_task(conn.speak(text))
-            conn.speaking = task
-            conn._update_mode()
-            task.add_done_callback(conn._command_done)
-            try:
-                await asyncio.wait_for(task, timeout=90)
-            except (Exception, asyncio.CancelledError):
-                raise InvalidInput("终端播报中断，未确认送达") from None
-            if target not in hub.narration.terminals or conn not in hub.connections.values():
-                raise InvalidInput("终端已断开或停用")
-            return {"terminal": target, "sent": True}
-        return await _call_async(request, store, send)
 
     @router.post("/api/admin/insights/{insight_id}/respond", include_in_schema=False)
     async def insight_respond(request: Request, insight_id: str) -> Response:
@@ -1177,10 +1149,18 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    @router.post("/api/admin/recorders/pair", include_in_schema=False)
+    async def recorder_pair(request: Request) -> Response:
+        response = await _call(
+            request, store, lambda p, b: admin.create_recorder_pairing(p, _str(b, "name") or "", _str(b, "base") or ""), True,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @router.post("/api/admin/devices/setup", include_in_schema=False)
     async def device_setup(request: Request) -> Response:
         response = await _call(
-            request, store, lambda p, b: admin.create_device_setup(p, str(b.get("base", "")), voice=bool(_bool(b, "voice"))), True,
+            request, store, lambda p, b: admin.create_device_setup(p, str(b.get("base", ""))), True,
         )
         response.headers["Cache-Control"] = "no-store"
         return response

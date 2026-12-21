@@ -98,8 +98,8 @@ export function CommandPalette({ open, onClose, onNewNote }: CommandPaletteProps
       ...[
         ["voice", "声纹管理", "voiceprint speaker 声纹 说话人"],
         ["esp32", "添加 ESP32", "esp32 配网 固件"],
-        ["xiaozhi", "添加其他小智机器人", "xiaozhi 小智 配网"],
-        ["phone", "添加手机", "phone 手机 二维码"],
+        ["recorder", "通用录音", "recorder 录音 HTTP API"],
+        ["phone", "手机或电脑浏览器", "phone 手机 二维码"],
       ].map(([tab, label, keywords]) => ({
         id: "terminal-" + tab, label: t(label), subtitle: t("终端接入管理"), keywords,
         hash: "#/console/devices?tab=" + tab, icon: CONSOLE_FEATURE_MODULES.find(m => m.key === "devices")?.icon,

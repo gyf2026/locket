@@ -14,8 +14,8 @@ export function connectionChoices<T extends { via: string; available: boolean }>
   return routes[location].flatMap(via => options.filter(option => option.via === via && option.available));
 }
 
-export function isAgentCredential(token: { scopes: string[]; device?: unknown; revoked?: unknown }) {
-  return !token.revoked && !token.device && !token.scopes.includes("owner");
+export function isAgentCredential(token: { scopes: string[]; device?: unknown; client?: string; revoked?: unknown }) {
+  return token.client !== "recorder" && !token.revoked && !token.device && !token.scopes.includes("owner");
 }
 
 const reports = ["work:write", "memory:write", "commitments:write", "profile:write"];

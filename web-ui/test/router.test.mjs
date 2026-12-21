@@ -30,7 +30,7 @@ test("Current canonical console hashes remain canonical and resolve roots/module
     ["#/console/devices?tab=capture", "devices", "features", "devices"],
     ["#/console/devices?tab=phone", "devices", "features", "devices"],
     ["#/console/devices?tab=desktop", "devices", "features", "devices"],
-    ["#/console/devices?tab=xiaozhi", "devices", "features", "devices"],
+    ["#/console/devices?tab=recorder", "devices", "features", "devices"],
     ["#/console/devices?tab=esp32", "devices", "features", "devices"],
     ["#/console/devices?tab=manage&device=desk", "devices", "features", "devices"],
     ["#/console/devices?tab=network", "devices", "features", "network"],

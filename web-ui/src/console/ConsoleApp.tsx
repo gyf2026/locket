@@ -29,7 +29,7 @@ export interface ConsoleAppProps {
   onAuthenticated?: () => void;
 }
 
-const DEVICES_CHILD_TABS = new Set(["voice", "desktop", "phone", "xiaozhi", "esp32", "manage"]);
+const DEVICES_CHILD_TABS = new Set(["voice", "desktop", "phone", "recorder", "esp32", "manage"]);
 
 export function ConsoleApp({ route, live, onAuthenticated }: ConsoleAppProps) {
   return (

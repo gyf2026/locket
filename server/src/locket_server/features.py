@@ -151,8 +151,7 @@ def runtime_report(rt, fallback=None):
     report["restart_required"] = desired is None or replace(
         desired.features, insights=cfg.features.insights
     ) != cfg.features
-    report["devices"] = [{"id": "esp32:" + d.device_id, "name": d.name}
-                         for d in rt.store.list_devices(approved_only=True)]
+    report["devices"] = []  # ESP32 firmware is capture-only.
     report["routes"] = model_routes.describe(cfg)
     if getattr(rt, "admin", None) and hasattr(rt.admin, "settings_version"):
         report["settings_version"] = rt.admin.settings_version()
@@ -239,7 +238,7 @@ def configure(sub):
     parser.add_argument("--insights", action=BooleanOptionalAction, help="启停主动洞察")
     parser.add_argument("--scenes", nargs="*", choices=list(SCENES))
     parser.add_argument("--enable", nargs="*", choices=list(default_registry().requires_map()))
-    parser.add_argument("--narrators", nargs="*", help="desktop 或 esp32:设备ID，留空关闭所有播报")
+    parser.add_argument("--narrators", nargs="*", choices=["desktop"], help="desktop 开启控制台朗读，留空关闭播报")
     parser.add_argument("--semantic-runtime", action="store_true", help="同时安装内置语义检索的可选运行库")
     parser.add_argument("--install", action="store_true", help="安装所选组件的运行库，不下载模型")
     parser.set_defaults(func=run)

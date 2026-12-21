@@ -15,7 +15,7 @@ from .ingest import bearer_token
 from .pagination import with_next_offset
 from .permissions import has_any_read
 from .service import InvalidInput, MemoryService, PermissionDenied
-from .xiaozhi import is_local_request
+from .network import is_local_request
 from .store import Principal, Store
 
 OWNER = Principal("dashboard", frozenset({"read"}))

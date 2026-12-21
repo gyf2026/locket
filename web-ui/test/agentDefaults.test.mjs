@@ -7,6 +7,7 @@ test("owner credentials, devices and revoked tokens are not active Agent connect
     { scopes: ["owner"], name: "console-owner-2" },
     { scopes: ["admin", "owner"], name: "personal" },
     { scopes: ["write"], device: true },
+    { scopes: ["transcript:write"], client: "recorder" },
     { scopes: ["admin"], revoked: true },
   ]) assert.equal(isAgentCredential(token), false);
   assert.equal(isAgentCredential({ scopes: ["admin"], name: "console-owner" }), true);

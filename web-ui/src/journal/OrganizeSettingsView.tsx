@@ -107,7 +107,7 @@ function OrganizeSettings({ route, live }: Omit<OrganizeSettingsViewProps, "onAu
     if (disablingLlm) return;
     const ok = await confirm({
       title: t("停用大模型"),
-      message: t("这也会停用网页与小智的记忆问答。录音和转写仍会继续保存。"),
+      message: t("这也会停用网页的记忆问答。录音和转写仍会继续保存。"),
       confirmLabel: t("停用大模型"),
       danger: true,
     });

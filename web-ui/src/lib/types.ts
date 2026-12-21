@@ -297,7 +297,7 @@ export interface SettingsResponse {
     merge: { enabled: boolean; min_similarity: number };
     network: { enabled: boolean; path: string };
     phone: { path: string; requires: string };
-    xiaozhi: { enabled: boolean; ota_path: string; wake_words: string[] };
+    esp32: { enabled: boolean; setup_path: string };
   };
   asr: {
     provider: "local" | "cloud" | string;

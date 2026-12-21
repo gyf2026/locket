@@ -147,7 +147,7 @@ export function sourceDisplayName(name: string, kind: string, t: TranslateFn, al
 export function sourceKindLabel(name: string, kind: string, t: TranslateFn): string {
   if (name === "web") return t("网页手记");
   if (kind === "mic") return t("麦克风");
-  if (kind === "device") return name.startsWith("phone") ? t("手机") : t("硬件设备");
+  if (kind === "device") return name.startsWith("phone") ? t("浏览器录音") : name.startsWith("recorder-") ? t("通用录音") : t("硬件设备");
   if (kind === "file") return t("音频文件");
   if (kind === "agent") return t("写入 Agent");
   if (kind === "system") return t("系统");
@@ -184,7 +184,7 @@ export function clientLabel(id: string, t: TranslateFn): string {
     "doubao-work": t("豆包工作台"),
     xiaodou: t("小豆"),
     other: t("其他客户端"),
-    xiaozhi: t("小智设备"),
+    xiaozhi: t("ESP32 设备"),
   };
   return localized[key] ?? trimmed;
 }

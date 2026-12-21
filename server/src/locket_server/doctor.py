@@ -529,7 +529,7 @@ def _check_connections(store: Store) -> dict[str, Any]:
         "connections",
         "Agent 接入与设备",
         "ok",
-        f"有效访问令牌 {len(tokens)} 个，已配对小智设备 {len(devices)} 台",
+        f"有效访问令牌 {len(tokens)} 个，已配对 ESP32 设备 {len(devices)} 台",
         action="#/agents",
         meta={"active_tokens": len(tokens), "approved_devices": len(devices)},
     )

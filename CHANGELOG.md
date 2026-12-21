@@ -4,6 +4,13 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.60] - 2026-12-21
+
+- **Breaking change**. Removed stock Xiaozhi activation codes, WebSocket conversations and device playback. The Locket ESP32 recorder still supports HTTP uploads. The flashing guide now includes an agent prompt and board-specific source examples.
+- Added single-use pairing links for custom recording clients. Redeem within ten minutes and keep the upload token on the client.
+- Paired phone and desktop browsers can reopen `/record` from a bookmark or return QR code. Forget the pairing locally or revoke access from the device list.
+- Backend and bundled console release. Desktop recorder stays at 1.7.59.
+
 ## [1.7.59] - 2026-12-21
 
 - Reopen model settings from completed setup steps and go directly from Q&A to model configuration.

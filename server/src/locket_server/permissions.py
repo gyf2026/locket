@@ -177,7 +177,7 @@ def allowed_mcp_tools(p: PrincipalLike, *, schedule_cleanup: bool = False) -> li
         tools.extend([
             *ADMIN_CONFIG_TOOLS, *ADMIN_MANAGEMENT_TOOLS, "pause_listening", "set_mic", "list_audio_devices",
             "set_network", "set_asr", "use_llm", "list_llm_models",
-            "list_devices", "approve_device", "remove_device", "forget_voiceprint",
+            "list_devices", "remove_device", "forget_voiceprint",
             "get_connection_options", "create_connection", "list_agent_grants", "update_connection",
             "list_connections", "rotate_connection", "revoke_connection", "get_admin_log",
         ])
@@ -194,7 +194,7 @@ def allowed_mcp_tools(p: PrincipalLike, *, schedule_cleanup: bool = False) -> li
             if can_delete_own(p):
                 tools.append("delete_memory")
     if "device:manage" in eff:
-        tools.extend(["pause_listening", "list_devices", "approve_device", "remove_device", "list_audio_devices"])
+        tools.extend(["pause_listening", "list_devices", "remove_device", "list_audio_devices"])
     if ("system:read" in eff or "admin" in eff) and not getattr(p, "bounded", False):
         tools.extend(["get_health", "respond_health"])
     if "system:read" in eff:

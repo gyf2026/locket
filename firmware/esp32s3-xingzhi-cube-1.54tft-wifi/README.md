@@ -1,5 +1,7 @@
 # Locket ESP32-S3 录音固件
 
+**建议由 Agent 协助刷入。** 先核实开发板完整型号，再决定使用现成镜像还是移植录音模块。可直接复制[刷机提示与代码参考](#agent)。
+
 本页说明可选录音设备的接入。先在服务端启用设备输入和转写，声纹上传需额外启用声纹组件。配对与录音不会自动开启讲述。本页的录音固件功能不代表所有小智设备的能力。 采样流程见[声纹采集协议](../../docs/esp32-voice-capture-protocol.md)，服务端权限与功能开关见[接口契约](../../docs/API_CONTRACT.md)。
 
 这份应用镜像适用于小智方盒 1.54 英寸 TFT Wi-Fi 版，板型 `xingzhi-cube-1.54tft-wifi`，ESP32-S3，16 MB Flash。基于小智 2.0.5。它支持人声触发、SD 卡缓存、按原始时间补传、屏幕静音状态和亮度控制。
@@ -34,11 +36,28 @@
 
 设备通过 `POST /xiaozhi/recording/voice-sample` 单独提交声纹。离线时显示 `Voice queued`，联网后自动上传。看到 `Voice saved` 后，到「模型与处理 → 声纹 → 待确认声纹」刷新、试听并确认归属。这些音频跳过普通转写与记忆整理。若显示 `Voice: check web`，先在网页确认样本是否已收到，再录一份新样本，避免重复提交。
 
-## 交给刷机助手
+<a id="agent"></a>
 
-把本仓库目录地址交给 Codex、Claude Code、DeepSeek Harness 或 WorkBuddy，并使用类似指令：
+## 交给 Agent 的刷机提示
 
-> 帮我为已连接的 ESP32-S3 安装这个 Locket 固件。先识别 USB 串口，核对板型、Flash 容量、分区和当前启动槽，下载镜像并验证校验值，备份后按本目录说明刷入并验证开机。板型或分区对不上时停在检查阶段。配网由我在设备热点页面完成。
+将本目录链接和下面的提示交给能在本机访问 USB 串口的 Agent。只在已授权的开发板上操作。
+
+> 帮我把这块 ESP32 开发板改成 Locket 录音设备。先通过丝印、厂商资料和串口识别准确型号、硬件版本、芯片、Flash、PSRAM、麦克风、SD 卡和分区。按板型查询[小智官方仓库](https://github.com/78/xiaozhi-esp32)的 main/boards 和[发布固件](https://github.com/78/xiaozhi-esp32/releases)，核对源码标签、板级配置及对应的 ESP-IDF 版本。记录匹配依据。仅凭芯片型号不能确定板型。
+>
+> 完全匹配本目录方盒及分区时可直接校验并使用已适配镜像。其他板型从匹配的上游源码构建，保留该板的驱动、引脚、配网和分区配置，按下表移植 Locket 的录音、状态、离线队列与 HTTP 上传。缺少 SD 卡或 VAD 资源时先说明降级范围。无法核实板型、分区、签名要求或恢复路径时停止写入并报告缺少的证据。
+>
+> 编译后检查镜像大小、目标芯片和分区边界。备份原 Flash、分区表与启动槽信息，校验备份并保存在本地。按实际分区刷入备用槽并校验，保留回退方案。首次启动用控制台生成的 ESP32 一次性地址配网，不把凭证写入源码或日志。实测重启、静音、收音、后端收到音频、有缓存时的断网与恢复补传。报告板型、版本、改动、校验值、回退步骤及未通过的项目。
+
+### 模块移植参考
+
+以下是基于 2.0.5 的方盒实现节选，需合入匹配板型源码。补丁来自不同开发阶段，不能按文件名顺序直接套用到官方源码。
+
+| 上游位置 | Locket 参考与适配要点 |
+|---|---|
+| `main/boards/common/board.h`、`main/application.cc` | 给 Board 增加默认返回 false 的 `virtual bool StartRecorder()`。初始化显示后，在启动对话音频链前调用 `if (board.StartRecorder()) return;`。保留首次热点配网及保存 OTA 配置的流程，避免两个任务同时读麦克风。 |
+| `main/boards/<板型>/` | 参考[板级入口](reference/xingzhi-cube-1.54tft-wifi.cc)的 `StartRecorder`、按键和状态回调及[接口](reference/locket_recorder.h)。使用目标板的 AudioCodec、屏幕和按键映射。字库及构建改动见[状态补丁](listening-and-backend.patch)。 |
+| 录音与存储 | [录音模块](reference/locket_recorder.cc)的 `Capture`、`Mount`、`Recover`、`Trim` 负责 VAD、分段和缓存。替换方盒专用 SPI 引脚，核实采样通道、PSRAM、文件系统及电源策略。参考 [SD 恢复](sd-recovery.patch)和[缓存恢复](cache-recovery.patch)。 |
+| 配网与上传 | 参考 `LoadDestination`、`RefreshClock`、`RefreshCacheLimit`、`Send`、`Upload`。保留设备标识与令牌。固件从 NVS 的 websocket 地址推导 HTTP(S) 上传地址，无需建立对话连接。普通录音收到 204 后再清除，重试保留原 ID 和时间。声纹单独上传。 |
 
 ## 离线缓存无法自动补传
 

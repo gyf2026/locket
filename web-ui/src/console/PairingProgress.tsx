@@ -49,7 +49,7 @@ export function PairingProgress({ setup, onDevices }: {
     <div className="space-y-3 rounded-xl bg-[var(--bg-canvas)] p-3 text-sm">
       {(!status || status.state === "waiting") && <>
         <CopyBox text={setup.url} />
-        <p>{t("连接设备热点，打开「高级选项」，粘贴到「自定义 OTA 地址」并保存 Wi-Fi。10 分钟内由第一台设备使用后自动配对。")}</p>
+        <p>{t("连接设备热点，在「高级选项」粘贴自定义 OTA 地址并单独保存，再切回 Wi-Fi 页联网。请在 10 分钟内完成首次配对。")}</p>
       </>}
       <div role="status">
         {failed ? t("暂时无法刷新进度，正在重试。") :

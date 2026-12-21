@@ -353,7 +353,7 @@ def desktop_recording_router(
             )
         except ValueError:
             return _recording_error(409, "pairing_conflict")
-        if claimed["via"] == "local" and sources is not None:
+        if claimed["platform"] in {"macos", "windows"} and claimed["via"] == "local" and sources is not None:
             sources.set_local_client(config["name"])
         await asyncio.to_thread(
             store.add_admin_log,

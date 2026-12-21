@@ -35,7 +35,7 @@
 
 - **让多个 Agent 接续项目**。通过 MCP 共享目标、进展、决定、阻塞和下一步，也可共享经授权的偏好和记忆。仅使用 Agent 协同时无需开启录音。
 - **按来源和日期找资料**。在本机手动扫描[图片目录](docs/API_CONTRACT.md#本地目录文件与-mcp-权限)，通过 MCP 分别按拍摄日期和导入时间查询。读取原图需单独授权。
-- **采集现实对话**。用电脑麦克风、桌面录音客户端、手机浏览器或小智设备录音，也可导入已有音频。桌面和手机在断网后可缓存并补传。
+- **采集现实对话**。用电脑麦克风、桌面录音客户端、手机浏览器或 ESP32 录音固件采集，也可导入已有音频。桌面和手机在断网后可缓存并补传。
 - **把语音变成可查的记忆**。查看转写和原始录音，按日期、主题、人物或来源找回内容。配置大模型后可自动整理摘要、决定和待办，也可以直接提问。
 - **在自己的设备上维护数据**。支持原生服务和 Docker、SQLite 快照、JSON 档案迁移和回收站。客户端、配置前提与平台边界见[完整场景和功能清单](docs/CAPABILITIES.zh-CN.md)。
 
@@ -45,7 +45,7 @@
 |---|---|
 | **运行平台与部署** | **macOS**（Apple Silicon / Intel 原生）、**Windows 11**（原生后台任务，无终端弹窗）、**Linux**（systemd 用户服务）、**Docker**（三平台通用容器部署） |
 | **正式发版与在线更新** | GitHub Releases（`v1.0.0` 起）。原生部署支持控制台顶栏与「系统」页**一键检查并更新**（SHA-256 校验、升级前备份与回退快照，保留 `data/`、`locket.toml`、`.env`、`.venv/` 与本地模型，支持配置镜像前缀）；Docker 部署在界面提示对应 `docker compose` 升级命令 |
-| **音频输入源** | 电脑麦克风（`sources.mic.auto_start` 默认关闭，按需开启）、手机浏览器（HTTPS 二维码扫码录音）、小智官方固件设备与 ESP32-S3 方盒固件、自定义 PCM WebSocket（`/ws/audio`）、离线音频文件导入；支持多端并发收音、**分输入源单独暂停**与**重叠语音自动去重合并**（`heard_by`） |
+| **音频输入源** | 电脑麦克风（`sources.mic.auto_start` 默认关闭，按需开启）、手机浏览器（HTTPS 二维码扫码录音）、通用录音 HTTP 上传、ESP32-S3 方盒固件、自定义 PCM WebSocket（`/ws/audio`）、离线音频文件导入；支持多端并发收音、**分输入源单独暂停**与**重叠语音自动去重合并**（`heard_by`） |
 | **语音识别与声纹** | 转写场景自动准备本地 ASR 和声纹处理。支持 **SenseVoiceSmall-int8**（中/粤/英/日/韩自动识别）或 **Faster Whisper** 多语种模型，也支持用户明确确认后的云端 ASR；本地 **CAM++** 声纹识别支持通用样本与设备专用样本 |
 | **模型与检索** | 支持本地或云端兼容模型，按任务指定端点。关键词检索可独立使用，语义检索可用推荐编码器或兼容的本地 ONNX 目录。 |
 | **MCP 客户端适配** | 内置一键接入向导：**Kiro、Claude Code、Cursor、VS Code、Codex、Antigravity、WorkBuddy、豆包工作台、小豆（Xiaodou）、Muse、OpenClaw、DeepSeek Harness、Hermes、Windsurf、Trae、Gemini CLI、Cherry Studio**，以及**通用 Streamable HTTP / stdio** 标准配置说明 |
@@ -215,7 +215,7 @@ uv run --no-sync locket serve
 
 以上命令安装核心服务。需要会议转写时，在 `server` 目录运行 `uv run --no-sync locket features --scenes agent meetings --install`，重启服务后选择本地模型或配置云端转写。电脑麦克风另加 `--enable mic`，Linux 还需安装 `libportaudio2`。加 `--semantic-runtime` 可安装语义检索运行库。这条 CLI 安装命令只准备运行库。可在控制台应用推荐配置补齐模型。
 
-语音讲述默认关闭。在「模型与处理 → 检索与播报 → 终端语音讲述」为控制台或每台已批准的 ESP32 分别启用。电脑朗读可独立使用，录音、声纹和设备配对都不会开启讲述。用 `uv run --no-sync locket features` 查看当前选择，详见[组件与模型路由](docs/API_CONTRACT.md#功能组合与模型路由)。
+语音讲述默认关闭。在「模型与处理 → 检索与播报 → 终端语音讲述」启用控制台朗读。电脑朗读可独立使用，录音、声纹和设备配对都不会开启讲述。用 `uv run --no-sync locket features` 查看当前选择，详见[组件与模型路由](docs/API_CONTRACT.md#功能组合与模型路由)。
 
 ### 首次配置
 
@@ -287,14 +287,14 @@ uv run --no-sync locket serve
 | Claude Code | `cp -r skills/locket ~/.claude/skills/` | `Copy-Item -Recurse skills\locket $HOME\.claude\skills\` |
 | Codex / Antigravity 及其他支持 Agent Skills 的客户端 | `cp -r skills/locket ~/.agents/skills/` | `Copy-Item -Recurse skills\locket $HOME\.agents\skills\` |
 
-## 手机、小智和 ESP32
+## 浏览器、通用录音和 ESP32
 
 打开控制台的 **「功能设置 → 终端接入管理」**：
 
-- **添加手机**：配置 HTTPS 接入后，用手机浏览器在 10 分钟内扫码，二维码只能兑换一次。在设备列表中移除手机即可撤销授权。旧版令牌链接在撤销前仍可重复使用。
+- **手机或电脑浏览器**。通过 HTTPS 扫码或打开链接，在 10 分钟内完成一次配对。收藏配对后的 `/record`，下次用同一浏览器打开书签或扫描回访码，手动开始录音或补传。更换浏览器或清除站点数据后需重新配对。
 - **记忆检索**。在记忆仓库的快速搜索框输入关键词并回车，可查有权查看的事实、记忆、转写、原始材料和已启用来源记录。点击录音摘要可阅读校对稿并对照原始转写。
-- **添加小智**：支持在自定义 OTA 中填入 10 分钟内有效的一次性配网地址，也支持同局域网六位激活码配对；启用设备输入后可上传录音。语音回答还需要相应读取权限、问答模型和该设备的讲述开关。
-- **添加 ESP32**：提供[小智方盒 ESP32-S3 16 MB 录音固件及刷机说明](firmware/esp32s3-xingzhi-cube-1.54tft-wifi/)；控制台可实时查看连接方式、上次通信时间、分段上传状态，并可调整设备离线缓存上限（默认最长 360 分钟可调）。
+- **通用录音**。为自定义硬件或脚本生成 10 分钟有效的链接，首次 POST 兑换并保存上传令牌，随后按[录音接口](docs/API_CONTRACT.md#recordings)上传。浏览器和通用设备均可从设备列表移除以撤销权限。
+- **添加 ESP32**：建议由 Agent 协助刷入。参考[小智方盒 ESP32-S3 16 MB 录音固件及刷机说明](firmware/esp32s3-xingzhi-cube-1.54tft-wifi/)；控制台可实时查看连接方式、上次通信时间、分段上传状态，并可调整设备离线缓存上限（默认 180 分钟，最多 360 分钟）。
 - **自定义音频流**：向 `/ws/audio` 发送 16 kHz、16 位、单声道 PCM（仅需 `write` / `transcript:write` 权限）。
 
 ### 公网访问保护
@@ -339,7 +339,7 @@ docker compose exec locket locket token add 我 --scope owner
 ### Docker 网络与设备配网
 
 - **控制台**：默认发布 `8765` 端口；若映射为其他宿主机端口，浏览器、设备和隧道均使用映射后的端口。
-- **局域网配网**：在「功能设置 → 网络管理 → 局域网接入」填写设备可达的宿主机地址（如 `http://192.168.1.20:8765`），随后即可在「添加小智 / ESP32」生成同局域网一次性配网地址。
+- **局域网配网**：在「功能设置 → 网络管理 → 局域网接入」填写设备可达的宿主机地址（如 `http://192.168.1.20:8765`），随后即可在「添加 ESP32」生成同局域网一次性配网地址。
 - **公网配网**：先启用「公网访问保护」或设置 `LOCKET_ACCESS_REQUIRE_TOKEN=true`，在宿主机配置 Tailscale Funnel（例如 `tailscale funnel --bg --https=8443 http://127.0.0.1:8765`）或 HTTPS 反代并保存公网地址后，手机扫码与远程设备均可使用同一入口。
 - **持久化**：控制台保存的地址写入 `/data/locket.toml` 即时生效；也可通过 `locket.env` 中的 `LOCKET_ACCESS_DOCKER_LAN_URL` 与 `LOCKET_ACCESS_PUBLIC_URL` 覆盖。
 

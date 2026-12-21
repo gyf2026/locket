@@ -858,7 +858,7 @@ def _admin_tools(
     def list_audio_devices(ctx: Context) -> dict[str, Any]:
         return run_wrapped(ctx, "list_audio_devices", "devices", admin.list_audio_devices)
 
-    @mcp.tool(description="打开或关闭流式音频接入(ESP32、手机通过 /ws/audio 上传)。需要 admin。")
+    @mcp.tool(description="打开或关闭流式音频接入(自定义客户端通过 /ws/audio 上传)。需要 admin。")
     def set_network(ctx: Context, enabled: bool) -> dict[str, Any]:
         return run(ctx, "set_network", lambda p: admin.set_network(p, enabled))
 
@@ -884,15 +884,11 @@ def _admin_tools(
     def list_llm_models(ctx: Context, provider: str) -> dict[str, Any]:
         return run(ctx, "list_llm_models", lambda p: admin.list_llm_models(p, provider))
 
-    @mcp.tool(description="列出已接入和待确认的小智设备。需要 device:manage 或 admin。")
+    @mcp.tool(description="列出已接入的 ESP32 录音设备。需要 device:manage 或 admin。")
     def list_devices(ctx: Context) -> dict[str, Any]:
         return run_wrapped(ctx, "list_devices", "devices", admin.list_devices)
 
-    @mcp.tool(description="用设备屏幕上的 6 位激活码确认一台小智设备。先向用户确认激活码。需要 device:manage 或 admin。")
-    def approve_device(ctx: Context, code: str) -> dict[str, Any]:
-        return run(ctx, "approve_device", lambda p: admin.approve_device(p, code))
-
-    @mcp.tool(description="移除一台小智设备并吊销它的令牌。先向用户确认。需要 device:manage 或 admin。")
+    @mcp.tool(description="移除一台 ESP32 录音设备并吊销它的令牌。先向用户确认。需要 device:manage 或 admin。")
     def remove_device(ctx: Context, name: str) -> dict[str, Any]:
         return run(ctx, "remove_device", lambda p: admin.remove_device(p, name))
 

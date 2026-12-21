@@ -71,7 +71,7 @@
 | `recording_disabled` | 503 | 录音接入已关闭 | `false` |
 | `recording_unavailable` | 503 | 录音服务暂时不可用 | `true` |
 | `pairing_expired` | 404 | 配对链接已失效 | `false` |
-| `pairing_conflict` | 409 | 配对链接已被使用 | `false` |
+| `pairing_conflict` | 409 | 签发录音配置冲突 | `false` |
 
 网页另有客户端伪码 `unsupported`，表示浏览器不支持某项能力，由客户端自己生成。
 
@@ -140,7 +140,9 @@
 
 ### `POST /api/recordings/pair/{secret}`
 
-桌面客户端用一次性配对链接换取令牌。链接失效返回 404 `pairing_expired`，已被使用返回 409 `pairing_conflict`。
+本人在控制台调用 `POST /api/admin/recorders/pair`，提交已启用的 `base` 和可选 `name`，得到 `url` 和 `expires_in_minutes: 10`。自定义客户端向该地址空 POST 一次，持久化返回的 `server`、`name`、`recording_token`。只授予 `transcript:write`。之后使用 `Authorization: Bearer <recording_token>` 向 `server` 的 `/api/recordings` 上传。移除设备后令牌失效。桌面客户端共用兑换接口。已用、无效或过期返回 404，签发配置冲突返回 409。
+
+浏览器配对后在同源 localStorage 保存上传令牌。本人可通过 `POST /api/admin/phone/return` 提交已启用的 HTTPS `base`，获取只含 `/record` 地址的回访二维码，不签发凭证。
 
 ## 3. 分页
 
@@ -260,7 +262,7 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 | `list_project_history` | `work:read` | 用 `query` 搜索历史工作项目，或用 `project_id`（历史项目 ID 或 slug）查看按发生时间排序的更新。 |
 | `list_agent_conversations` | `memory:read` | 列出 Agent 会话（含与项目相关的会话）的最新摘要，传 `agent` 与 `topic` 查看历史；每条带会话标题 `title` 与整理状态 `state`。混合材料按类别和敏感权限控制，历史工作库中的对话另需 `work:read`。 |
 | `get_conversation` | `memory:read` + `transcript:read` | 读取一条交谈或摘要记忆及对应原始转写和说话人。 |
-| 管理工具示例 | 依操作核对 `allowed_tools` 和资源范围，部分可单独委派 | `get_settings`、`pause_listening`、`set_mic`、`list_audio_devices`、`set_network`、`set_asr`、`use_llm`、`list_llm_models`、`list_devices`、`approve_device`、`remove_device`、`forget_voiceprint`、`organize_now`、`get_connection_options`、`create_connection`、`list_connections`、`rotate_connection`、`revoke_connection`、`get_admin_log`。 |
+| 管理工具示例 | 依操作核对 `allowed_tools` 和资源范围，部分可单独委派 | `get_settings`、`pause_listening`、`set_mic`、`list_audio_devices`、`set_network`、`set_asr`、`use_llm`、`list_llm_models`、`list_devices`、`remove_device`、`forget_voiceprint`、`organize_now`、`get_connection_options`、`create_connection`、`list_connections`、`rotate_connection`、`revoke_connection`、`get_admin_log`。 |
 
 `create_connection` / `update_connection` 的 `scopes` 支持全部细粒度项（各 `*:read` / `*:write`、`sensitive:read` / `sensitive:write` / `sensitive:edit`、`delete:own`）。非 owner 的 Agent 只能授予不超过自身 effective scopes 的子集，且不能授予 `admin` / `delete:any`（带 `admin` 或 `delete:any` 的接入只能由用户本人在控制台创建）。
 
@@ -493,13 +495,12 @@ locket inputs grant <来源ID> <Agent名称> none
 - 本人调用 `POST /api/admin/phone` 生成 `/record#pair=…`，10 分钟内手机以 `POST /api/recordings/phone` 和 JSON 字段 secret 一次兑换 recording_token，权限为 transcript:write。失效返回 404。本人以 `POST /api/admin/phone/cancel` 和 secret 取消未兑换链接。已兑换及历史令牌在设备列表中撤销。
 - `GET /api/admin/search/sources?q=…&limit=15&offset=0` 返回 items 和 has_more。非受限且拥有全部事实类别读取权限的管理员可查原始材料，敏感材料另需相应授权。本人还可查已启用图片来源的当前事件。记忆及转写仍用 /search。
 - 会话上报 turn 可带 trigger=scheduled 标明定时任务。普通对话的定时补传省略该字段。项目详情按授权附上 body 和同一轮的 reports 标识。
-- `POST /api/admin/narrate/device` 接收 terminal 和 text，仅本人可向已启用、已批准并在线的 ESP32 发送。sent 表示发送完成，听音效果需在目标终端核对。
 - 记忆仓库使用 `GET /api/admin/context/facts?view=projects` 在分页前筛选项目事实，排除仅来自会话的未确认操作类项目。`GET /api/admin/insights?view=overview` 仅返回每 2 小时全局跨来源洞察分析（无新内容时跳过）及授权 Agent 提交的 `proactive_advice`（`state=active`），依据当前权限过滤（不要求文本哈希强一致，但任一引用被删除、撤回或无权限时隐藏），附带 `category`（`connection`/`risk`/`opportunity`/`pattern`）、`evidence_preview`（至多 4 条关联依据摘要）、`advisory_only`、`reference_notice`、`advisory_notice`（声明仅供参考、不代表用户真实意思表述）以及 `last_analyzed_at`、`interval_hours`（2）、`model`。limit 默认 10，限制在 1 到 50，概要卡片请求 3 条。功能开启时 count 为本次返回条数，total 为当前可见总数，next_offset 为下次请求的 offset，末页为 null。省略 view 保留原确定性线索与 `proactive_advice` 查询行为。
 - `POST /api/admin/insights/refresh` 手动触发一次全局跨来源洞察分析（`force=true`，不受 2 小时冷却与指纹未变化限制），返回执行结果与最新 `overview` 列表。材料整理不会自动触发该分析；后台独立每 15 分钟检查是否满 2 小时且有新增/更新内容。MCP 侧支持 `get_insights` 查询（返回 `advisory_notice` 与每条 `advisory_only`）和 `submit_insight` 上传参考洞察（`origin='inference'`，不会覆盖人工忽略项，且在周期刷新时保留）。
 - `GET /api/admin/context/review` 返回的每条待确认事实附带 `review_kind`（`conflict`/`disputed`/`sensitive`/`person`/`commitment`/`other`）、`review_reason`（中文说明）、`is_voice`、`has_agent_project` 与 `scene`（录音场景标签，仅语音来源且存在时填充），若存在 `conflict_of` 则附带可见的 `conflict_target`（含 `id`、`statement`、`display_statement`、`event_at`、`state`）。待确认队列精简为争议、冲突、敏感信息、存疑待办/承诺、项目合并与声纹确认（不再列入普通未确认人物 `note`）。对 `owner` 作用域同时返回 `voiceprints`（来自 `pending_voiceprints`，合并 `app_kv["pending_voiceprint_meta"]` 中的 `origin`、`suggested_person`、`evidence`、`confidence`、`anonymous`、`memory_id`、`confirmed_person` 与 `audio_available`），`has_more` 同步计入声纹队列。`GET /api/admin/voice/recordings/{audio_id}/audio` 也支持预览与 `pending_voiceprints` 关联的非设备来源录音原件（保留路径校验）。
 - `POST /api/admin/context/review/auto_decide` 接受可选 `limit`（1–60，默认 30），使用当前整理模型批量分流非敏感待确认记录：自动驳回保活探测/噪声、自动确认有效记录（非冲突先后进展清除 `conflict_of` 避免覆盖旧记录），保留敏感记录及涉及人工已编辑冲突对象的记录。返回 `{ok, processed, confirmed, rejected, kept, remaining}`。
 - `insights` 为独立布尔开关，旧配置默认开启。关闭时 HTTP 和 stdio 的工具列表及 `allowed_tools` 移除洞察工具，已有连接再次调用返回 `feature_disabled`，交接省略 `clues`。管理端查询洞察返回 `available=false` 和空列表。重新开启后按当前授权读取，保留原反馈。仅切换洞察无需重启。
-- `narrators` 默认空，支持 `desktop`（本人控制台）及设备列表返回的 `esp32:<设备ID>`。只有选择讲述通道才启用 TTS，首次请求按需加载。同一合成配置下，增减通道复用实例。关闭最后一个通道后，在途任务结束时释放实例，撤权通道不再收到结果。本人通过 `POST /api/admin/narrate` 提交 `{"text":"你好"}`，需启用 desktop，文本限 1 至 500 字，返回 `wav` 字段为 Base64 编码的 WAV。
+- `narrators` 默认空，支持 `desktop`（本人控制台）。只有选择讲述通道才启用 TTS，首次请求按需加载。同一合成配置下，增减通道复用实例。关闭最后一个通道后，在途任务结束时释放实例，撤权通道不再收到结果。本人通过 `POST /api/admin/narrate` 提交 `{"text":"你好"}`，需启用 desktop，文本限 1 至 500 字，返回 `wav` 字段为 Base64 编码的 WAV。
 
 原生项目在 server 目录执行下列命令。CLI 修改后重启服务。安装使用 uv 的 --inexact 模式保留无关依赖，停用保留已安装库、模型和记忆。
 

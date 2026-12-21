@@ -169,21 +169,14 @@ def _devices_routes(app: Any, rt: Any) -> None:
         return
     from .xiaozhi import DeviceHub, ota_router, tz_offset_minutes
     hub = DeviceHub(
-        rt.store, rt.ingest, rt.service, rt.ask_chat if "ask" in rt.cfg.routes else rt.chat, rt.narration,
-        rt.cfg.xiaozhi.wake_words, lambda: rt.cfg.xiaozhi.cache_minutes,
+        rt.store, rt.ingest, lambda: rt.cfg.xiaozhi.cache_minutes,
         embedder_fn=lambda: _desktop_embedder(rt), enabled=rt.enabled,
     )
     rt.hub = hub
     app.include_router(ota_router(
         rt.store, rt.cfg.xiaozhi.websocket_url, lambda: tz_offset_minutes(rt.cfg.tzinfo()),
-        app.state.require_access_token,
     ))
     app.include_router(hub.router())
-
-
-def _devices_on_apply(rt: Any, old: Any, new: Any) -> None:
-    if rt.hub is not None and new.xiaozhi.wake_words != old.xiaozhi.wake_words:
-        rt.hub.set_wake_words(new.xiaozhi.wake_words)
 
 
 def _voiceprint_loaded(rt: Any) -> bool:
@@ -332,7 +325,7 @@ def _build_default_registry() -> PluginRegistry:
         CapabilityPlugin(
             id="devices", group="capture", requires=("transcription",),
             enabled_fn=lambda rt: bool(rt.cfg.xiaozhi.enabled and "devices" in rt.selected),
-            register_routes=_devices_routes, on_apply=_devices_on_apply,
+            register_routes=_devices_routes,
         ),
         CapabilityPlugin(
             id="voiceprint", group="recognition", extra_fn=lambda _c: "voice",
