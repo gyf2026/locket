@@ -406,3 +406,86 @@ def test_hotswap_close_waits_for_inflight_and_falls_back_after_close() -> None:
     wrapped = FallbackChatClient(c, fb)
     reply = wrapped.chat([{"role": "user", "content": "hi"}])
     assert reply.used_fallback and reply.content == "recovered"
+
+
+def test_shutdown_unblocks_wait_while_worker_blocked() -> None:
+    q = LLMTaskQueue(max_concurrency=2)
+    entered = threading.Event()
+    release = threading.Event()
+    outcome: list[BaseException | object] = []
+
+    def blocked(_c):
+        entered.set()
+        release.wait(10)
+        return "done"
+
+    task = q.submit("materials", "slow-llm", blocked, conflicts={"materials"})
+    assert task is not None
+    assert entered.wait(5)
+
+    def waiter() -> None:
+        try:
+            outcome.append(q.wait(task, timeout=30))
+        except BaseException as exc:  # noqa: BLE001
+            outcome.append(exc)
+
+    th = threading.Thread(target=waiter)
+    th.start()
+    time.sleep(0.05)
+    t0 = time.monotonic()
+    q.shutdown()
+    try:
+        th.join(timeout=2.0)
+        elapsed = time.monotonic() - t0
+        assert not th.is_alive(), "wait() stayed blocked after shutdown()"
+        assert elapsed < 1.0
+        assert len(outcome) == 1 and isinstance(outcome[0], TaskCancelled)
+    finally:
+        release.set()
+
+
+async def test_app_shutdown_bounded_when_task_hangs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from locket_server import app as app_mod
+    from locket_server.store import Store
+
+    monkeypatch.setattr(app_mod, "SHUTDOWN_TASKS_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(app_mod, "SHUTDOWN_STEP_TIMEOUT_S", 0.2)
+    store = Store(tmp_path / "db.sqlite3", tmp_path / "audio")
+    closed = False
+    orig_close = store.close
+
+    def tracking_close() -> None:
+        nonlocal closed
+        closed = True
+        orig_close()
+
+    store.close = tracking_close  # type: ignore[method-assign]
+
+    hang_release = asyncio.Event()
+
+    async def shielded_hang() -> None:
+        fut = asyncio.create_task(hang_release.wait())
+        try:
+            await asyncio.shield(fut)
+        except asyncio.CancelledError:
+            await fut
+
+    stuck = asyncio.create_task(shielded_hang(), name="stuck-context")
+    fake_rt = SimpleNamespace(
+        sources=None,
+        admin=SimpleNamespace(preparation=None),
+        updater=None,
+        ingest=SimpleNamespace(shutdown=lambda _timeout: None),
+        store=store,
+    )
+    t0 = time.monotonic()
+    try:
+        await app_mod._shutdown(fake_rt, [], [stuck])  # type: ignore[arg-type]
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.5
+        assert closed is True
+    finally:
+        hang_release.set()
+        await asyncio.gather(stuck, return_exceptions=True)

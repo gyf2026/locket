@@ -53,6 +53,8 @@ log = logging.getLogger(__name__)
 PURGE_EVERY_S = 3600
 INDEX_EVERY_S = 30
 SHUTDOWN_TIMEOUT_S = 20.0
+SHUTDOWN_TASKS_TIMEOUT_S = 10.0
+SHUTDOWN_STEP_TIMEOUT_S = 5.0
 
 RESTART_FIELDS = ("server", "data_dir")
 
@@ -863,30 +865,48 @@ async def _shutdown(
 ) -> None:
     """先停音频来源,把未完成的分段送去识别,等队列清空与插件退出,再关数据库。"""
     log.info("正在停止:处理剩余的音频…")
-    for t in sources + tasks:
+    all_tasks = sources + tasks
+    for t in all_tasks:
         t.cancel()
-    await asyncio.gather(*sources, *tasks, return_exceptions=True)
+    if all_tasks:
+        try:
+            await asyncio.wait_for(asyncio.gather(*all_tasks, return_exceptions=True), timeout=SHUTDOWN_TASKS_TIMEOUT_S)
+        except TimeoutError:
+            stuck = [t.get_name() for t in all_tasks if not t.done()]
+            log.warning("停止时仍有 %d 个后台任务未在 %.1fs 内退出: %s", len(stuck), SHUTDOWN_TASKS_TIMEOUT_S, ", ".join(stuck))
     if rt.sources is not None:
-        await rt.sources.shutdown()
+        try:
+            await asyncio.wait_for(rt.sources.shutdown(), timeout=SHUTDOWN_STEP_TIMEOUT_S)
+        except TimeoutError:
+            log.warning("停止时音频来源关闭超过 %.1fs，继续退出", SHUTDOWN_STEP_TIMEOUT_S)
     prep = getattr(rt.admin, "preparation", None)
     if prep and prep.thread and prep.thread.is_alive():
         prep.cancel.set()
-        await asyncio.to_thread(prep.thread.join)
+        await asyncio.to_thread(prep.thread.join, SHUTDOWN_STEP_TIMEOUT_S)
     updater = getattr(rt, "updater", None)
     updater_thread = getattr(updater, "_thread", None)
     if updater_thread is not None and updater_thread.is_alive():
-        await asyncio.to_thread(updater_thread.join, 5.0)
-    await asyncio.to_thread(rt.ingest.shutdown, SHUTDOWN_TIMEOUT_S)
+        await asyncio.to_thread(updater_thread.join, SHUTDOWN_STEP_TIMEOUT_S)
+    try:
+        await asyncio.wait_for(asyncio.to_thread(rt.ingest.shutdown, SHUTDOWN_TIMEOUT_S), timeout=SHUTDOWN_TIMEOUT_S + 5.0)
+    except TimeoutError:
+        log.warning("停止时录音管线刷新超过 %.1fs，继续退出", SHUTDOWN_TIMEOUT_S + 5.0)
     for plugin in plugins:
         if plugin.on_shutdown is not None:
             try:
                 res = plugin.on_shutdown(rt)
                 if inspect.isawaitable(res):
-                    await res
+                    await asyncio.wait_for(res, timeout=SHUTDOWN_STEP_TIMEOUT_S)
             except Exception:
                 log.exception("插件 %s 关闭失败", plugin.id)
-    await asyncio.to_thread(mark_stopped, rt.store)
-    rt.store.close()
+    try:
+        await asyncio.wait_for(asyncio.to_thread(mark_stopped, rt.store), timeout=SHUTDOWN_STEP_TIMEOUT_S)
+    except Exception:  # noqa: BLE001
+        log.warning("停止时写入停止状态超时或失败，继续关闭数据库")
+    try:
+        await asyncio.wait_for(asyncio.to_thread(rt.store.close), timeout=SHUTDOWN_STEP_TIMEOUT_S)
+    except Exception:  # noqa: BLE001
+        log.warning("停止时关闭数据库超时或失败，直接退出")
     log.info("已停止")
 
 

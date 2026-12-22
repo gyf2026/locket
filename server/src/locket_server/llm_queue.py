@@ -333,9 +333,16 @@ class LLMTaskQueue:
                 task = self._tasks.get(task_or_id)
             if task is None:
                 raise KeyError(f"Unknown task: {task_or_id}")
-        finished = task.done_event.wait(timeout=timeout)
+        with self._cond:
+            finished = self._cond.wait_for(
+                lambda: task.done_event.is_set() or (self._shutdown and task.cancelled),
+                timeout=timeout,
+            )
+            shutting_down = self._shutdown and task.cancelled and not task.done_event.is_set()
         if not finished:
             raise TimeoutError(f"Task {task.id} timed out")
+        if shutting_down:
+            raise TaskCancelled("服务正在停止")
         if task.status == "cancelled":
             raise TaskCancelled(task.error or "任务已取消")
         if task.exception is not None:

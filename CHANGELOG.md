@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.66] - 2026-12-22
+
+- Unblocked `LLMTaskQueue.wait()` immediately on shutdown when a background worker thread is stalled on an in-flight LLM request.
+- Added bounded shutdown timeouts in `_shutdown()` so online updates and restarts can finish cleanly even when a background task, audio pipeline, or store call hangs.
+- Backend release. Locket Desktop stays at 1.7.64.
+
 ## [1.7.65] - 2026-12-22
 
 - Added built-in MCP OAuth 2.1 authorization server and RFC 9728 protected resource metadata (`/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`) so remote OAuth-only MCP clients such as Gemini Web and Claude Web can connect while keeping static Bearer tokens on `/mcp` fully compatible.
