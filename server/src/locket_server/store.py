@@ -1516,17 +1516,14 @@ class Store:
         )[0][0])
         return base + len(self.summary_user_merges(limit=10000))
 
-    def summary_transcript(
-        self, memory_id: str, limit: int = 500, *, newest_first: bool = False,
-        before: tuple[str, int] | None = None,
-    ) -> list[MemoryItem]:
+    def _summary_filter(self, memory_id: str) -> tuple[str, list[Any]]:
         mid = _memory_id(memory_id)
         rows = self._query(
             "SELECT m.covers_from, m.covers_to, st.linked, m.source_id FROM memories m"
             " LEFT JOIN summary_state st ON st.memory_id = m.id WHERE m.id = ?", (mid,),
         )
         if not rows:
-            return []
+            return "0", []
         start, end, linked, primary_source = rows[0]
         if linked:
             where = "s.id IN (SELECT segment_id FROM summary_segments WHERE memory_id = ?)"
@@ -1546,7 +1543,27 @@ class Store:
             )"""
             params = [start, end, primary_source, mid]
         else:
-            return []
+            return "0", []
+        return where, params
+
+    def summary_audio_rows(self, memory_id: str) -> list[sqlite3.Row]:
+        """Include unselected neighbors to distinguish whole recordings from shared files."""
+        where, params = self._summary_filter(memory_id)
+        return self._query(f"""
+            WITH chosen AS (SELECT s.id, s.audio_id FROM segments s WHERE {where})
+            SELECT s.id, s.started_at, s.ended_at, s.audio_id, a.path, a.keep,
+                   a.started_at AS audio_at, a.duration_s, chosen.id IS NOT NULL AS selected
+            FROM segments s LEFT JOIN chosen ON chosen.id = s.id
+            LEFT JOIN audio a ON a.id = s.audio_id
+            WHERE s.audio_id IN (SELECT audio_id FROM chosen) OR (s.audio_id IS NULL AND chosen.id IS NOT NULL)
+            ORDER BY a.started_at, s.audio_id, s.started_at, s.id
+        """, params)
+
+    def summary_transcript(
+        self, memory_id: str, limit: int = 500, *, newest_first: bool = False,
+        before: tuple[str, int] | None = None,
+    ) -> list[MemoryItem]:
+        where, params = self._summary_filter(memory_id)
         if before is not None:
             where += " AND (s.started_at, s.id) < (?, ?)"
             params.extend(before)

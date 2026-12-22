@@ -1,3 +1,4 @@
+import { RecordingDownload } from "./RecordingDownload";
 import { memo, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   BookmarkCheck,
@@ -459,6 +460,7 @@ export const MemoryCard = memo(function MemoryCard({
               <span>{transcriptLabel ?? t("原文")}</span>
             </Button>
           )}
+          {isTranscriptCapable && <RecordingDownload id={item.id} />}
           {!isSegment && (
             <Button size="sm" variant="ghost" onClick={() => onInspect(item, "edit")}>
               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />

@@ -941,6 +941,39 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
 
         return await _call_async(request, store, serve, write=False)
 
+    @router.get("/api/admin/conversation/audio", include_in_schema=False)
+    async def conversation_audio(request: Request) -> Response:
+        from .conversation_audio import RecordingUnavailable, assemble
+
+        async def serve(p: Principal, body: dict[str, Any]) -> Response:
+            mid = str(body.get("id", ""))
+            if not re.fullmatch(r"m:[0-9]{1,19}", mid) or int(mid[2:]) >= 2**63:
+                raise InvalidInput("摘要编号应为 m:<数字>")
+            await run_in_threadpool(service._conversation_memory, p, mid)
+            try:
+                audio = await run_in_threadpool(assemble, store, mid, admin.rt.cfg.audio_hours)
+            except RecordingUnavailable:
+                raise ApiError(410, "原音已过期、缺失或损坏，无法完整导出", "recording_unavailable") from None
+            try:
+                await run_in_threadpool(store.add_admin_log, p.name, "export_conversation_audio", mid)
+                size = audio.seek(0, 2)
+                audio.seek(0)
+            except BaseException:
+                audio.close()
+                raise
+
+            async def chunks() -> AsyncIterator[bytes]:
+                with audio:
+                    while chunk := await run_in_threadpool(audio.read, 131072):
+                        yield chunk
+
+            return StreamingResponse(chunks(), media_type="audio/wav", headers={
+                "Content-Length": str(size), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": f'attachment; filename="locket-{mid[2:]}.wav"',
+            })
+
+        return await _call_async(request, store, serve, write=False)
+
     @router.get("/api/admin/audio/{segment_id}", include_in_schema=False)
     async def segment_audio(request: Request, segment_id: str) -> Response:
         async def serve(p: Principal, _: dict[str, Any]) -> Response:

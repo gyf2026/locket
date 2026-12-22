@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.63] - 2026-12-22
+
+- Improved speaker continuity across recordings and handling of brief replies in multi-speaker conversations. Punctuation no longer creates speaker identities.
+- Added WAV downloads from recording summary cards and transcript panels. Authorized management agents can retrieve the same file through the authenticated conversation audio endpoint. Incomplete or expired recordings cannot be exported.
+- Backend and bundled console release. Desktop recorder stays at 1.7.59.
+
 ## [1.7.62] - 2026-12-22
 
 - Moved the **Copy setup prompt** (+ language toggle) and **Copy token separately / Show token** controls directly below **Include token** across all Agent setup guides.

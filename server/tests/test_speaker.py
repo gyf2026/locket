@@ -420,3 +420,121 @@ def test_speaker_clusters_evicts_lru_after_max_speakers() -> None:
     # Newly evicted slots get fresh speaker numbers beyond MAX_ANONYMOUS_SPEAKERS.
     last_label = clusters.label(assigned[-1])  # type: ignore[arg-type]
     assert int(last_label.split(":")[1]) > MAX_ANONYMOUS_SPEAKERS
+
+
+def test_continuity_requires_agreement_and_current_enrollment(store: Store) -> None:
+    emb = FakeEmbedder()
+    lab = SpeakerLabeler(store, emb, 0.7, {"desk": 0.55})
+    add_voice_sample(store, np.array([1, 0, 0], dtype=np.float32), emb.model_name)
+    samples = store.voice_samples()
+    tracks = SpeakerClusters()
+    # Two different near-threshold turns, whose normalized mean clears 0.55.
+    x = np.sqrt(1 - 0.53**2 - 0.32**2)
+    a = np.array([[0.53, x, 0.32]])
+    b = np.array([[0.53, x, -0.32]])
+    assert lab._match_turns([0], a, samples, tracks, "desk") == {0: 0}
+    assert lab._match_turns([1], b, samples, tracks, "desk") == {1: ME}
+    assert lab._match_turns([2], b, [], tracks, "desk") == {2: 0}
+    assert lab._match_turns([3], a, samples, tracks, "other") == {3: 0}
+
+
+def test_simultaneous_voices_reserve_tracks_and_names(store: Store) -> None:
+    emb = FakeEmbedder()
+    lab = SpeakerLabeler(store, emb, 0.7)
+    add_voice_sample(store, np.array([1, 0], dtype=np.float32), emb.model_name)
+    tracks = SpeakerClusters()
+    tracks.assign(np.array([1.0, 0.0]))
+    vectors = np.array([[0.8, 0.6], [1.0, 0.0]])
+    matches = lab._match_turns([7, 8], vectors, store.voice_samples(), tracks, "desk")
+    assert matches == {7: 1, 8: ME}
+    assert len(tracks.centers) == 2
+
+
+def test_diarized_continuity_is_not_applied_to_overlapping_windows() -> None:
+    a, b = np.array([1.0, 0.0]), np.array([0.6, 0.8])
+    tracks = SpeakerClusters()
+    assert tracks.assign(a) == 0
+    assert tracks.assign(b, reserved=set()) == 0
+    windows = SpeakerClusters()
+    assert windows.assign(a) == 0
+    assert windows.assign(b) == 1
+
+
+def test_word_at_turn_edge_ignores_untranscribed_background(store: Store) -> None:
+    from locket_server.speaker import DiarizedSegment
+
+    class Turns:
+        available = True
+
+        def diarize(self, pcm: bytes) -> list[DiarizedSegment]:
+            return [DiarizedSegment(0, 5, 0), DiarizedSegment(5.5, 7, 1)]
+
+        def release(self) -> None:
+            pass
+
+    lab = SpeakerLabeler(store, FakeEmbedder(), 0.7, diarizer=Turns())
+    tracks = SpeakerClusters()
+    pcm = tone(MY_HZ, 5.5) + tone(OTHER_HZ, 1.5)
+    transcript = Transcript("甲乙", "zh", (Word(0, 2, "甲"), Word(5.1, 5.1, "乙")))
+    turns = lab.label(pcm, transcript, clusters=tracks)
+    assert turns and [(u.text, u.speaker_label) for u in turns] == [("甲乙", "speaker:1")]
+    assert len(tracks.centers) == 1
+    lab.label(pcm, transcript, source="different", clusters=tracks)
+    assert len(tracks.centers) == 1 and tracks.label(0) == "speaker:2"
+
+
+def test_simultaneous_near_tie_does_not_guess_a_name(store: Store) -> None:
+    emb = FakeEmbedder()
+    lab = SpeakerLabeler(store, emb, 0.7)
+    add_voice_sample(store, np.array([1, 0], dtype=np.float32), emb.model_name)
+    vectors = np.array([[0.8, 0.6], [0.8, -0.6]])
+    matches = lab._match_turns([7, 8], vectors, store.voice_samples(), SpeakerClusters(), "desk")
+    assert matches == {7: 0, 8: 1}
+
+
+def test_punctuation_cannot_create_or_update_speaker_tracks(store: Store) -> None:
+    tracks = SpeakerClusters()
+    lab = SpeakerLabeler(store, FakeEmbedder(), 0.7)
+    for text in (".", "。", "……", " ， "):
+        assert lab.label(tone(MY_HZ, 2), Transcript(text, "zh", (Word(0, 0.1, text),)), clusters=tracks) is None
+    assert not tracks.centers and not tracks.numbers
+
+
+def test_punctuation_keeps_text_without_claiming_a_background_voice(store: Store) -> None:
+    from locket_server.speaker import DiarizedSegment
+
+    class Turns:
+        available = True
+
+        def diarize(self, pcm: bytes) -> list[DiarizedSegment]:
+            return [DiarizedSegment(0, 2, 0), DiarizedSegment(2, 4, 1)]
+
+        def release(self) -> None:
+            pass
+
+    lab = SpeakerLabeler(store, FakeEmbedder(), 0.7, diarizer=Turns())
+    tracks = SpeakerClusters()
+    words = (Word(0, 0, "“"), Word(0.2, 1.8, "你好"), Word(3.8, 3.9, "。"), Word(3.9, 4, "”"))
+    turns = lab.label(tone(MY_HZ, 2) + tone(OTHER_HZ, 2), Transcript("“你好。”", "zh", words), clusters=tracks)
+    assert turns and [(u.start, u.end, u.text, u.speaker_label) for u in turns] == [(0.2, 1.8, "“你好。”", "speaker:1")]
+    assert len(tracks.centers) == 1
+
+
+@pytest.mark.parametrize("middle", [ME, 1])
+def test_short_returning_voice_uses_acoustics_not_neighbor_name(middle: str | int) -> None:
+    from locket_server.speaker import DiarizedSegment
+
+    turns = [DiarizedSegment(0, 2, 0), DiarizedSegment(2, 4, 1), DiarizedSegment(4, 4.8, 2)]
+    aligned = [(Word(s.start, s.end, "词"), s.speaker) for s in turns]
+    vectors = np.array([[1, 0, 0], [0, 1, 0], [0.6, 0, 0.8]])
+    for anchor, established, expected in [(0, set(), 0), (0, {2}, 2), (ME, set(), 2)]:
+        labels = {0: anchor, 1: middle, 2: 2}
+        SpeakerLabeler._reconcile_short_turns(aligned, turns, [0, 1, 2], vectors, labels, established)
+        assert labels[2] == expected
+    labels = {0: 0, 1: middle, 2: 2}
+    overlap = [*turns, DiarizedSegment(4, 4.5, 0)]
+    SpeakerLabeler._reconcile_short_turns(aligned, overlap, [0, 1, 2], vectors, labels, set())
+    assert labels[2] == 2
+    vectors[2] = [0.6, 0.58, 0.55]
+    SpeakerLabeler._reconcile_short_turns(aligned, turns, [0, 1, 2], vectors, labels, set())
+    assert labels[2] == 2

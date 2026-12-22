@@ -18,6 +18,10 @@ A deployment agent with explicit host access can follow the repository installer
 3. For automatic processing, configure one default model in Console → Features → Models → Memory organization. Check task overrides if a single task fails. Use the authorized provider switch below when permitted. The owner enters new keys and approves cloud use.
 4. Verify the requested result with an authorized example. A successful report receipt or a past model call cannot verify a new summary. Report what works and what still needs owner action.
 
+## Download a summary recording
+
+For a requested recording export, verify `admin`, `memory:read` and `transcript:read`. Find the card with MCP `get_conversation` or `GET /conversation?id=m:123`. Use the same authorized origin and Bearer header for `GET /conversation/audio?id=m:123`. The returned `audio_export_path` already includes the admin prefix. Save only a successful `audio/wav` response. HTTP 410 means the complete recording is unavailable. Downloading does not extend retention.
+
 ## Diagnose before changing anything
 
 Use `GET /health` for active incidents, task status, backup time, preparation and update operations. To follow changes including recoveries, pass `after=0`, then the returned cursor while `more` is true. For a requested personal acknowledgement, send `POST /health/respond` with the current id, version and action `ack` or `snooze` with seconds. Acknowledgement leaves the fault open.

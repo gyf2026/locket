@@ -659,6 +659,8 @@ class MemoryService:
             "memory": memory,
             "transcript": self._transcript_items(lines[:500]),
             "transcript_truncated": len(lines) > 500,
+            **({"audio_export_path": f"/api/admin/conversation/audio?id={memory['id']}"}
+               if "admin" in p.scopes and not p.bounded else {}),
         }
 
     def conversation_transcript_page(

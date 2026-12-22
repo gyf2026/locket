@@ -2539,3 +2539,89 @@ def test_llm_context_window_and_batch_retry_failed_api(rt: Runtime, monkeypatch:
     assert res_sel.status_code == 200 and res_sel.json() == {"retried": 1}
     res_all = c.post("/api/admin/context/retry_failed", headers=W, json={})
     assert res_all.status_code == 200 and res_all.json() == {"retried": 1}
+
+
+def test_complete_recording_export(rt: Runtime) -> None:
+    import io
+    import wave
+    from locket_server.audio import write_wav
+    from locket_server.permissions import MANAGER_SCOPES
+
+    store = rt.store
+    t = utcnow() - timedelta(minutes=2)
+    src = store.ensure_source("mic", "mic")
+    system = store.ensure_source("locket", "system")
+    def at(seconds: float):
+        return t + timedelta(seconds=seconds)
+
+    def audio(name: str, offset: int, pcm: bytes) -> int:
+        write_wav(store.audio_dir / name, pcm)
+        return store.add_audio(src, name, at(offset), len(pcm) / 32000)
+
+    def segment(aid: int, start: float, end: float) -> int:
+        return store.add_segment(src, aid, at(start), at(end), "zh", "话")
+
+    a, b, c = (bytes([n, 0]) * 16000 for n in (1, 2, 3))
+    second = audio("second.wav", 4, b + c)
+    first = audio("first.wav", 0, a)
+    last = segment(second, 4, 5)
+    segment(second, 5, 6)
+    one = segment(first, 0, 0.3)
+    two = segment(first, 0.5, 0.9)
+    segment(audio("unrelated.wav", 2, c), 2, 3)
+    mid = store.add_memory(system, "conversation", "摘要", covers_from=t, covers_to=at(6), source_ids=[src])
+    with store._tx() as db:
+        db.execute("INSERT OR REPLACE INTO summary_state(memory_id,linked) VALUES(?,1)", (mid,))
+        db.executemany("INSERT INTO summary_segments VALUES(?,?)", [(mid,s) for s in (last, one, two)])
+
+    url = f"/api/admin/conversation/audio?id=m:{mid}"
+    client = local(rt)
+    result = client.get(url)
+    assert result.status_code == 200, result.content[:200]
+    assert result.headers["cache-control"] == "no-store"
+    assert result.headers["content-disposition"].endswith(f'locket-{mid}.wav"')
+    with wave.open(io.BytesIO(result.content)) as wav:
+        assert wav.getparams()[:3] == (1, 2, 16000)
+        assert wav.readframes(wav.getnframes()) == a + b
+    assert client.get("/api/admin/conversation/audio?id=s:1").status_code == 400
+    assert client.get("/api/admin/conversation/audio?id=m:999999").status_code == 400
+    agent = remote(rt)
+    for scopes in (["read"], ["admin"], ["admin", "memory:read"]):
+        token = store.add_token("-".join(scopes), scopes)
+        assert agent.get(url, headers={"Authorization": f"Bearer {token}"}).status_code == 403
+    auth = {"Authorization": "Bearer " + store.add_token("manager", sorted(MANAGER_SCOPES))}
+    info = agent.get(f"/api/admin/conversation?id=m:{mid}", headers=auth).json()
+    assert info["audio_export_path"] == url
+    assert agent.get(url, headers=auth).content == result.content
+    assert store.admin_log()[0]["action"] == "export_conversation_audio"
+    (store.audio_dir / "second.wav").write_bytes(b"RIFF")
+    assert client.get(url).status_code == 410
+    (store.audio_dir / "second.wav").unlink()
+    assert client.get(url).status_code == 410
+    store.discard_audio(second)
+    assert client.get(url).status_code == 410
+
+
+def test_legacy_summary_export_retention_and_path(rt: Runtime) -> None:
+    from locket_server.audio import write_wav
+
+    store = rt.store
+    t = utcnow() - timedelta(hours=rt.cfg.audio_hours + 1)
+    src = store.ensure_source("mic", "mic")
+    system = store.ensure_source("locket", "system")
+    other = store.ensure_source("other", "mic")
+    end = t + timedelta(seconds=1)
+    write_wav(store.audio_dir / "old.wav", b"\x01\x00" * 16000)
+    aid = store.add_audio(src, "old.wav", t, 1)
+    store.add_segment(src, aid, t, end, "zh", "旧录音")
+    store.add_segment(other, None, t, end, "zh", "另一来源")
+    mid = store.add_memory(system, "summary", "旧摘要", covers_from=t, covers_to=end, source_ids=[src])
+    url = f"/api/admin/conversation/audio?id=m:{mid}"
+    client = local(rt)
+    assert client.get(url).status_code == 410
+    store.set_keep(aid, True)
+    assert client.get(url).content == (store.audio_dir / "old.wav").read_bytes()
+    write_wav(store.audio_dir.parent / "outside.wav", b"\x02\x00" * 16000)
+    with store._tx() as db:
+        db.execute("UPDATE audio SET path='../outside.wav' WHERE id=?", (aid,))
+    assert client.get(url).status_code == 410

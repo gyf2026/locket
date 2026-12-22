@@ -433,7 +433,7 @@ def build_mcp(
             return result
         return run(ctx, "list_agent_conversations", read)
 
-    @mcp.tool(description="读取一条交谈或摘要记忆(m: 开头的 id),以及它对应的原始转写和说话人。需要 memory:read 与 transcript:read。")
+    @mcp.tool(description="读取一条交谈或摘要记忆(m: 开头的 id),以及它对应的原始转写和说话人。需要 memory:read 与 transcript:read。管理 Agent 可用同一管理令牌 GET 返回的 audio_export_path 下载拼接 WAV，410 表示原音不完整。")
     def get_conversation(ctx: Context, id: str) -> dict[str, Any]:  # noqa: A002 - 工具参数名面向 Agent
         return run(ctx, "get_conversation", lambda p: service.get_conversation(p, id))
 

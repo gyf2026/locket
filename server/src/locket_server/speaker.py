@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import threading
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +31,10 @@ MIN_ADAPTIVE_WINDOW_RMS = 0.001
 MIN_ENROLL_S = 8.0
 MIN_UTTERANCE_S = 0.6
 CLUSTER_THRESHOLD = 0.66
+CONTINUITY_THRESHOLD = 0.50
+CONTINUITY_MARGIN = 0.06
+TURN_SCORE_TOLERANCE = 0.08
+IDENTITY_MARGIN = 0.04
 MAX_ANONYMOUS_SPEAKERS = 12
 
 
@@ -381,6 +386,29 @@ class Utterance:
     speaker_label: str | None = None
 
 
+def _punctuation_only(text: str) -> bool:
+    return all(ch.isspace() or unicodedata.category(ch).startswith("P") for ch in text)
+
+
+def _spoken_words(words: tuple[Word, ...]) -> tuple[Word, ...]:
+    """标点沿用相邻词的身份，不用标点时间戳延长发言或创建说话人。"""
+    spoken: list[Word] = []
+    prefix = ""
+    for word in words:
+        if not _punctuation_only(word.text):
+            spoken.append(Word(word.start, word.end, prefix + word.text) if prefix else word)
+            prefix = ""
+        elif not spoken or prefix or unicodedata.category(word.text[:1] or " ") in {"Ps", "Pi"}:
+            prefix += word.text
+        else:
+            last = spoken[-1]
+            spoken[-1] = Word(last.start, last.end, last.text + word.text)
+    if spoken and prefix:
+        last = spoken[-1]
+        spoken[-1] = Word(last.start, last.end, last.text + prefix)
+    return tuple(spoken)
+
+
 def _score_at(t: float, scores: list[WindowScore]) -> float:
     """取中心离 t 最近的窗口。跨说话人分界的窗口得分居中,中心最近的窗口受另一人影响最小。"""
     nearest = min(scores, key=lambda w: abs((w.start + w.end) / 2 - t))
@@ -394,7 +422,7 @@ def split_by_speaker(words: tuple[Word, ...], scores: list[WindowScore], thresho
 
 
 def _group_words(
-    labeled: list[tuple[Word, Any]], established: set[int] | None = None,
+    labeled: list[tuple[Word, Any]], established: set[int] | None = None, *, diarized: bool = False,
 ) -> list[tuple[float, float, str, Any]]:
     runs: list[list[Any]] = []
     for word, label in labeled:
@@ -402,10 +430,8 @@ def _group_words(
             runs[-1][1].append(word)
         else:
             runs.append([label, [word]])
-    if established is None:
-        runs = _absorb_short(runs)
-    else:
-        runs = _absorb_transient_clusters(runs, established)
+    if not diarized:
+        runs = _absorb_short(runs) if established is None else _absorb_transient_clusters(runs, established)
     return [
         (ws[0].start, ws[-1].end, "".join(w.text for w in ws).strip(), label)
         for label, ws in runs
@@ -469,41 +495,47 @@ class SpeakerClusters:
     numbers: dict[int, int] = field(default_factory=dict)
     model: str = ""
     last_seen: list[int] = field(default_factory=list)
+    source: str = ""
     _step: int = 0
     _next_number: int = 1
 
-    def assign(self, vector: np.ndarray) -> int | None:
+    def assign(self, vector: np.ndarray, *, reserved: set[int] | None = None) -> int | None:
         if not np.any(vector):
             return None
         self._step += 1
         while len(self.last_seen) < len(self.centers):
             self.last_seen.append(0)
-        best = 0
-        best_score = -1.0
-        if self.centers:
+        # Two local speakers from the same diarization must not share a track.
+        available = [i for i in range(len(self.centers)) if not reserved or i not in reserved]
+        if available:
             scores = np.vstack(self.centers) @ vector
-            best = int(np.argmax(scores))
-            best_score = float(scores[best])
-            if best_score >= CLUSTER_THRESHOLD:
-                self.centers[best] = _unit(0.9 * self.centers[best] + 0.1 * vector)
+            best = max(available, key=lambda i: scores[i])
+            score = float(scores[best])
+            runner = max((float(v) for i, v in enumerate(scores) if i != best), default=-1.0)
+            # Only independent diarized turns can use the more tolerant continuity
+            # rule. Overlapping fallback windows are not independent evidence.
+            continuous = reserved is not None and score >= CONTINUITY_THRESHOLD and score - runner >= CONTINUITY_MARGIN
+            if (score >= CLUSTER_THRESHOLD or continuous
+                    or (reserved is None and len(self.centers) >= MAX_ANONYMOUS_SPEAKERS and score >= 0.55)):
+                weight = 0.25 if reserved is not None else 0.1
+                self.centers[best] = _unit((1 - weight) * self.centers[best] + weight * vector)
                 self.last_seen[best] = self._step
                 return best
         if len(self.centers) >= MAX_ANONYMOUS_SPEAKERS:
-            if best_score >= 0.55:
-                self.centers[best] = _unit(0.9 * self.centers[best] + 0.1 * vector)
-                self.last_seen[best] = self._step
-                return best
-            lru = min(range(len(self.centers)), key=lambda i: self.last_seen[i])
+            if not available:
+                return None
+            lru = min(available, key=lambda i: self.last_seen[i])
             self.centers[lru] = vector
             self.last_seen[lru] = self._step
-            self.numbers[lru] = self._next_number
-            self._next_number += 1
+            self.numbers.pop(lru, None)
+            if reserved is None:
+                self.label(lru)
             return lru
         slot = len(self.centers)
         self.centers.append(vector)
         self.last_seen.append(self._step)
-        self.numbers[slot] = self._next_number
-        self._next_number += 1
+        if reserved is None:
+            self.label(slot)
         return slot
 
     def label(self, cluster: int) -> str:
@@ -532,7 +564,7 @@ def _match_person(scores: dict[str, float], threshold: float) -> str | None:
     # Compare people, not individual samples. Near ties cannot resolve identity.
     best = max(scores, key=scores.__getitem__)
     if scores[best] < threshold or any(
-        scores[best] - score < 0.04 for name, score in scores.items() if name != best
+        scores[best] - score < IDENTITY_MARGIN for name, score in scores.items() if name != best
     ):
         return None
     return best
@@ -652,6 +684,95 @@ class SpeakerLabeler:
     def voiceprint(self) -> np.ndarray | None:
         return self.voiceprints()
 
+    def _match_turns(
+        self, local_ids: list[int], vectors: np.ndarray, compat_samples: list[VoiceSample],
+        clusters: SpeakerClusters, source: str,
+    ) -> dict[int, str | int | None]:
+        threshold = self._threshold_for_source(source)
+        samples_by_name: dict[str, list[np.ndarray]] = {}
+        for sample in compat_samples:
+            samples_by_name.setdefault(sample.person, []).append(np.frombuffer(sample.vector, dtype=np.float32))
+
+        matrices = {name: np.vstack(group) for name, group in samples_by_name.items()}
+
+        def identify(vector: np.ndarray, cutoff: float) -> str | None:
+            scores = {name: float(np.max(group @ vector)) for name, group in matrices.items()}
+            return _match_person(scores, cutoff) if scores else None
+
+        previous = list(clusters.centers)
+        reserved: set[int] = set()
+        local_map: dict[int, str | int | None] = {}
+        # Give the closest voice first choice of its previous track, independent
+        # of the order in which the diarizer returned the speakers.
+        affinities = np.vstack(previous) @ vectors.T if previous else np.zeros((1, len(vectors)))
+        candidates: dict[str, list[tuple[float, int]]] = {}
+        for i, vector in enumerate(vectors):
+            winner = identify(vector, threshold)
+            if winner is not None:
+                score = float(np.max(matrices[winner] @ vector))
+                candidates.setdefault(winner, []).append((score, i))
+        names: dict[int, str] = {}
+        for person, matches in candidates.items():
+            matches.sort(reverse=True)
+            if len(matches) == 1 or matches[0][0] - matches[1][0] >= IDENTITY_MARGIN:
+                names[matches[0][1]] = person
+        claimed = set(candidates)
+        for i in np.argsort(-affinities.max(axis=0), kind="stable"):
+            vector = vectors[i]
+            slot = clusters.assign(vector, reserved=reserved)
+            name = names.get(int(i))
+            if slot is not None:
+                reserved.add(slot)
+                if name is None and slot < len(previous) and affinities[slot, i] >= CLUSTER_THRESHOLD:
+                    # Both turns must independently favor the same person. Keep
+                    # the configured threshold and cross-person margin on the
+                    # pooled voice. No names survive sample deletion or changes.
+                    prior = previous[slot]
+                    candidate = identify(_unit(prior + vector), threshold)
+                    if (candidate and candidate not in claimed
+                            and identify(vector, threshold - TURN_SCORE_TOLERANCE) == candidate
+                            and identify(prior, threshold - TURN_SCORE_TOLERANCE) == candidate):
+                        name = candidate
+                        claimed.add(candidate)
+            local_map[local_ids[i]] = name if name is not None else slot
+        return local_map
+
+    @staticmethod
+    def _reconcile_short_turns(
+        aligned: list[tuple[Word, int]], turns: list[DiarizedSegment], local_ids: list[int],
+        vectors: np.ndarray, identities: dict[int, str | int | None], established: set[int],
+    ) -> None:
+        """Rejoin a brief anonymous reply to a distinct earlier turn only with acoustic support."""
+        spans: dict[int, list[Word]] = {}
+        for word, speaker in aligned:
+            spans.setdefault(speaker, []).append(word)
+        if len(spans) < 2:
+            return
+        similarity = vectors @ vectors.T
+        for i, speaker in enumerate(local_ids):
+            words = spans[speaker]
+            identity = identities[speaker]
+            if not isinstance(identity, int) or identity in established or words[-1].end - words[0].start >= WINDOW_S:
+                continue
+            # Compare *all* voices, including named ones. A close named voice
+            # vetoes a competing anonymous merge but never supplies a name.
+            scores = similarity[i].copy()
+            scores[i] = -1
+            best = int(np.argmax(scores))
+            target = local_ids[best]
+            other = identities[target]
+            if not isinstance(other, int) or scores[best] < CONTINUITY_THRESHOLD:
+                continue
+            if scores[best] - np.partition(scores, -2)[-2] < CONTINUITY_MARGIN:
+                continue
+            anchor = spans[target]
+            if anchor[-1].end - anchor[0].start < WINDOW_S:
+                continue
+            if any(a.start < b.end and b.start < a.end
+                   for a in turns if a.speaker == speaker for b in turns if b.speaker == target):
+                continue
+            identities[speaker] = other
+
     def _label_with_diarization(
         self,
         pcm: bytes,
@@ -701,65 +822,51 @@ class SpeakerLabeler:
             bucket.extend(voiced_pieces if voiced_pieces else valid_pieces)
         if not by_local:
             return None
-        local_ids = list(by_local.keys())
+        if not transcript.words and len(by_local) > 1:
+            return None
+        turns = [seg for seg in diarized if seg.speaker in by_local]
+
+        def pick_turn(word: Word) -> int:
+            # A negative overlap is the gap to the nearest edge, including
+            # zero-duration tokens that would otherwise favor short turns.
+            return max(turns, key=lambda seg: min(word.end, seg.end) - max(word.start, seg.start)).speaker
+
+        aligned = [(word, pick_turn(word)) for word in transcript.words]
+        # Background voices without any transcribed words should neither
+        # displace previous speakers nor claim an enrolled identity.
+        local_ids = list(dict.fromkeys(speaker for _, speaker in aligned)) or list(by_local)
         vectors = np.vstack([self.embedder.embed(np.concatenate(by_local[spk])[: int(20 * SAMPLE_RATE)]) for spk in local_ids])
         compat_samples = [s for s in samples if s.dim == vectors.shape[1]]
         has_me = any(sample.person == ME for sample in compat_samples)
-        scores = (
-            np.array([np.frombuffer(s.vector, dtype=np.float32) for s in compat_samples]) @ vectors.T
-            if compat_samples else None
-        )
-        by_person = {
-            name: scores[[i for i, s in enumerate(compat_samples) if s.person == name]].max(axis=0)
-            for name in dict.fromkeys(s.person for s in compat_samples)
-        } if scores is not None else {}
-        local_map: dict[int, str | int | None] = {}
-        for i, spk in enumerate(local_ids):
-            match = (
-                _match_person({name: float(values[i]) for name, values in by_person.items()}, self._threshold_for_source(source))
-                if by_person else None
-            )
-            local_map[spk] = match if match is not None else clusters.assign(vectors[i])
-        resolved = [(seg.start, seg.end, local_map[seg.speaker]) for seg in diarized if seg.speaker in local_map]
-        if not resolved:
-            return None
+        established = dict(clusters.numbers)
+        local_map = self._match_turns(local_ids, vectors, compat_samples, clusters, source)
+        # An evicted slot may now represent a different speaker.
+        retained = {i for i, number in established.items() if clusters.numbers.get(i) == number}
         if not transcript.words:
-            unique = {identity for _, _, identity in resolved}
-            if len(unique) != 1:
-                return None
-            category, label = _speaker_identity(next(iter(unique)), clusters, has_me)
+            category, label = _speaker_identity(local_map[local_ids[0]], clusters, has_me)
             return [Utterance(0.0, duration, transcript.text, category, label)]
 
-        def _pick_identity(word: Word) -> str | int | None:
-            best_overlap = 0.0
-            best_id: str | int | None = None
-            for s_start, s_end, identity in resolved:
-                overlap = min(word.end, s_end) - max(word.start, s_start)
-                if overlap > best_overlap:
-                    best_overlap = overlap
-                    best_id = identity
-            if best_overlap > 0.0:
-                return best_id
-            w_mid = (word.start + word.end) / 2
-            nearest = min(resolved, key=lambda item: abs((item[0] + item[1]) / 2 - w_mid))
-            return nearest[2]
-
-        labeled = [(word, _pick_identity(word)) for word in transcript.words]
+        self._reconcile_short_turns(aligned, turns, local_ids, vectors, local_map, retained)
+        labeled = [(word, local_map[speaker]) for word, speaker in aligned]
         return [
             Utterance(start, end, text, *_speaker_identity(identity, clusters, has_me))
-            for start, end, text, identity in _group_words(labeled, set(clusters.numbers))
+            for start, end, text, identity in _group_words(labeled, diarized=True)
         ] or None
 
     def label(
         self, pcm: bytes, transcript: Transcript, *, source: str = "", clusters: SpeakerClusters | None = None,
     ) -> list[Utterance] | None:
-        samples = self._samples(None, source)
-        if not transcript.text:
+        if _punctuation_only(transcript.text):
             return None
+        if transcript.words:
+            transcript = Transcript(transcript.text, transcript.language, _spoken_words(transcript.words))
+        samples = self._samples(None, source)
         clusters = clusters if clusters is not None else SpeakerClusters()
-        if clusters.model and clusters.model != self.embedder.model_name:
+        if clusters.model and (clusters.model != self.embedder.model_name or clusters.source != source):
             clusters.centers.clear()
             clusters.numbers.clear()
+            clusters.last_seen.clear()
+        clusters.source = source
         clusters.model = self.embedder.model_name
         if self.diarizer is not None and getattr(self.diarizer, "available", True):
             try:

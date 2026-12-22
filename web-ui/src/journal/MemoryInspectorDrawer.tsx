@@ -1,3 +1,4 @@
+import { RecordingDownload } from "./RecordingDownload";
 import { TranscriptReading } from "./TranscriptReading";
 import { PropagationBar } from "./PropagationBar";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -521,6 +522,7 @@ export function MemoryInspectorDrawer({
                         ? t("含已校对片段，未修订处保留原文") : t("当前已加载片段为原始转写")}`}
                   </div>
                 </div>
+                <RecordingDownload key={item.id} id={item.id} />
                 <Button
                   size="sm"
                   variant={labelingMode ? "primary" : "default"}

@@ -111,7 +111,11 @@ def test_any_substring_finds_the_segment(text: str, data: st.DataObject) -> None
 def test_iso_time_round_trip(when: datetime, tz: str) -> None:
     zone = ZoneInfo(tz)
     aware = when.replace(tzinfo=zone, microsecond=0)
-    assert parse_user_time(aware.isoformat(), ZoneInfo("Asia/Tokyo")) == aware
+    parsed = parse_user_time(aware.isoformat(), ZoneInfo("Asia/Tokyo"))
+    # During a DST fold, ZoneInfo and a fixed offset can represent the same
+    # instant but compare unequal. ISO retains the offset, not the zone key.
+    assert parsed is not None and parsed.utcoffset() == aware.utcoffset()
+    assert parsed.timestamp() == aware.timestamp()
     naive = parse_user_time(when.replace(microsecond=0).isoformat(), zone)
     assert naive is not None and naive.utcoffset() == aware.utcoffset()
 
