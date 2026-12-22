@@ -10,13 +10,13 @@
 ## Choose one installation path
 
 1. **Have an AI assistant with terminal access?** Copy the prompt below.
-2. **Installing yourself on Windows 11 or macOS?** [Download Locket Desktop](https://github.com/gyf2026/locket-memory/releases/latest) and select **Install server locally**. It handles voice capture, offline uploads and updates. AI memory works without a microphone. [Packages and scripts](#local-use-with-locket-desktop)
+2. **Windows 11 or macOS** — run the [server script](#native-backend-installer) first. For voice capture, offline uploads and update management, also run the [Locket Desktop script](#local-use-with-locket-desktop). AI memory works without a microphone.
 3. **Linux, server or Docker?** See [remote deployment](#remote-and-cloud-deployment) or the [native installer](#native-backend-installer). Already running? [Connect an agent](#connect-an-agent-mcp).
 
 ```text
 Follow https://github.com/gyf2026/locket-memory/blob/main/docs/AGENT_DEPLOY.md
-Check for existing installations, then install and verify the local Locket Memory server.
-Ask whether I want Locket Desktop. Guide me through my first task and verify the result.
+Check for existing installations, then use the official script to install and verify the local Locket Memory server.
+Ask before using the official Locket Desktop installation script. Guide me through my first task and verify the result.
 Ask before granting access, recording or sending data to cloud services.
 ```
 
@@ -63,16 +63,15 @@ curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install.
 
 ### Platform usage
 
-- **Windows 11 trial**. Run `install-recorder.ps1` from PowerShell to install and launch Locket Desktop, then choose **Install server locally** inside Locket Desktop. This keeps the desktop flow while avoiding SmartScreen friction from directly opening an unsigned installer.
-- **macOS trial**. Run `install-recorder.sh` from Terminal to install and launch Locket Desktop, then connect or install the local server inside Locket Desktop. This avoids directly opening an unsigned `Locket Recorder.app`.
+- **Windows 11 / macOS**. Use the official scripts for both the server and the optional desktop app. Opening packages manually can trigger Windows SmartScreen or macOS signature warnings. No Git or Python setup is needed. Leave system protections on.
 - **Linux**. Use the native installer below or the source installation instructions. Open `http://localhost:8765/` after the service starts.
 - **Docker**. Follow the [Docker](#docker) section. Containers cannot read the host microphone by default, so use an Agent, phone browser, audio file, or compatible device.
 
-Windows and macOS trial users do not need Git or Python. The command-line Locket Desktop installer downloads and verifies the desktop client, then Locket Desktop downloads and verifies the local backend when you confirm installation. For shared trials, prefer separate local installs. If people must access one instance, configure HTTPS or Tailscale, enable public access protection, and create separate least-privilege Agent connections. Never share the owner token or expose `http://127.0.0.1:8765` directly.
+For shared trials, prefer separate local installs. If people must access one instance, configure HTTPS or Tailscale, enable public access protection, and create separate least-privilege Agent connections. Never share the owner token or expose `http://127.0.0.1:8765` directly.
 
 ### Connect an agent without recording
 
-1. Install the core service with the [native installer](#native-backend-installer) or [from source](#backend-install-from-source-git). Configure a local or approved cloud language model for memory organization and summaries. Recording components are optional.
+1. Install the core service with the [native installer](#native-backend-installer) or [from source](#backend-install-from-source-git). Only configure a local or approved cloud model if you want automatic organization or summaries. Recording components are optional.
 2. Grant each agent its own permissions. The console defaults to report-only for new connections. Chat turns and daily memories share a grant separate from project progress. Reports may include original user messages. The tool list follows current grants and puts common tools first. Check identity and sync policy with `get_my_permissions`. Use `get_handoff` when resuming a project.
 3. When authorized, use separate `report` items for user requirements and actual progress. `pending` confirms receipt. `organizer_model` reports the latest extraction status. Existing facts remain readable if inference fails.
 
@@ -84,7 +83,7 @@ In the material rules editor, customize **Project organization and consolidation
 
 For upgrade compatibility, app files, scripts and downloads retain their Recorder names.
 
-For Windows and macOS, the recommended way to install Locket Desktop is the command-line script:
+Start with the [server script](#native-backend-installer) unless you already have a server. Choose one desktop script below.
 
 Windows (PowerShell):
 
@@ -98,11 +97,10 @@ macOS (Terminal):
 curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-recorder.sh | sh
 ```
 
-After opening Locket Desktop, select **Install server locally** or **Start and connect to local server**, then open the console.
+1. Check **Local server**. Select **Connect to local server** if it is running, or **Start and connect to local server** if it is installed but stopped. If no installation is detected, choose **Install server locally** and confirm the destination. The recorder downloads and verifies the official backend package, then starts it on `127.0.0.1:8765`.
+2. Open the console from the recorder to configure transcription, organization, or Agent connections. When Funnel is enabled, the recorder can pair automatically with the local server it installed. If a console password is set, sign in through the browser. To use the recorder, select **Start recording and uploading** and grant microphone access. Use **Check for updates** in the console to pick up newer backend-only releases.
 
-1. Download **Locket Desktop** from [GitHub Releases](https://github.com/gyf2026/locket-memory/releases/latest). On macOS, choose the ZIP for Apple Silicon (`arm64`) or Intel (`x64`), extract it, and open **Locket Recorder.app**. On Windows, run `recorder-locket-windows-x64-setup.exe`.
-2. Check **Local server**. Select **Connect to local server** if it is running, or **Start and connect to local server** if it is installed but stopped. If no installation is detected, choose **Install server locally** and confirm the destination. The recorder downloads and verifies the official backend package, then starts it on `127.0.0.1:8765`.
-3. Open the console from the recorder to configure transcription, organization, or Agent connections. When Funnel is enabled, the recorder can pair automatically with the local server it installed. If a console password is set, sign in through the browser. To use the recorder, select **Start recording and uploading** and grant microphone access. Use **Check for updates** in the console to pick up newer backend-only releases.
+**Fallback if the script is unavailable.** Download **Locket Desktop** from [GitHub Releases](https://github.com/gyf2026/locket-memory/releases/latest). On macOS, choose the ZIP for Apple Silicon (`arm64`) or Intel (`x64`), extract it, and open **Locket Recorder.app**. On Windows, run `recorder-locket-windows-x64-setup.exe`.
 
 ### Remote and cloud deployment
 
@@ -114,7 +112,7 @@ After opening Locket Desktop, select **Install server locally** or **Start and c
 
 From v1.7.13, the recorder checks the latest combined release manifest. Backend installation and online updates use a separate [backend version file](https://raw.githubusercontent.com/gyf2026/locket-memory/updates/backend.json), with the release list as a fallback. Routine checks need no GitHub token or REST API quota.
 
-Use this route for a standalone server, a Linux desktop, or a command-line installation.
+Use the official script for your operating system on Windows, macOS or Linux.
 
 macOS or Linux:
 
@@ -130,7 +128,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf
 
 The installer sets up [uv](https://docs.astral.sh/uv/) (which brings Python 3.12), downloads Locket to `~/Locket` (no git required), installs dependencies and opens the console. On Windows the first install starts only the core in the background. You can close the terminal once startup completes. Use the console to select features, models, download mirrors and startup at login. Re-running upgrades Locket while keeping your data, config, and API keys. Set `LOCKET_HOME` to customize the install directory.
 
-For Windows and macOS trials, use the command-line Locket Desktop installer first, then install the local backend from inside Locket Desktop. Use the backend installer below as a fallback for servers, headless machines, or systems that block the desktop package.
+If Locket Desktop already installed a server, connect to it without running the server installer again.
 
 **Desktop shortcut**. On Windows and macOS, double-click the Locket squirrel on the desktop to open the web console. It starts the local server if needed. Closing the recorder window keeps recording and uploading. Choose Quit from the Windows tray or Mac menu bar to exit.
 

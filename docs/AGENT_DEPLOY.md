@@ -1,5 +1,8 @@
 # Deploy Locket with an AI Agent
 
+Prefer the official scripts for both native server and Locket Desktop installation. Manual packages are a fallback because Windows SmartScreen or macOS signature checks may complicate setup. Check existing services first.
+
+
 [中文版](AGENT_DEPLOY.zh-CN.md) · [README](../README.md) · [Privacy](PRIVACY.md) · [API contract](API_CONTRACT.md)
 
 This playbook is for an AI Agent with shell access to the target machine (or Docker host) that has been asked to deploy **Locket Memory** (`gyf2026/locket-memory`).

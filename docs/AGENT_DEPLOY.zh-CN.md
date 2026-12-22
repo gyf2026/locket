@@ -1,5 +1,8 @@
 # 使用 AI Agent 自动部署 Locket
 
+原生后端和 Locket Desktop 均优先使用官方安装脚本。手动下载的安装包可能触发 Windows SmartScreen 或 macOS 签名验证，仅作备用。已有服务先核对，避免重复安装。
+
+
 [English](AGENT_DEPLOY.md) · [README](../README.zh-CN.md) · [隐私说明](PRIVACY.zh-CN.md) · [接口契约](API_CONTRACT.md)
 
 本说明面向拥有目标主机（或 Docker 宿主机）终端操作权限、且被用户要求部署 **Locket Memory**（仓库名 `locket-memory`）的 AI Agent。
