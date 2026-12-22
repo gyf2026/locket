@@ -1195,7 +1195,7 @@ function OrganizePanel({ live, active }: { live: LiveStatusState; active: boolea
             ? `${tb(settings.llm.provider)} · ${settings.llm.model} · ${settings.llm.base_url || t("默认地址")}${
                 settings.llm.fallback?.enabled ? ` · ${t("备用")}: ${settings.llm.fallback.model}` : ""
               }`
-            : t("尚未启用推理模型。选择本机或兼容服务端点后测试并启用。")
+            : t("先测试并启用一个默认模型，整理、摘要和问答可以共用。使用云端前请确认数据去向。")
         }
       >
         <LlmConfigForm settings={settings} live={live} onSaved={() => void loadData()} />

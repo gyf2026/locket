@@ -17,6 +17,7 @@ let busy = false;
 let reauthorizing = false;
 let connecting = false;
 let localInstallPrompt = null;
+let localFailed = false;
 let localBackend = { state: "checking" };
 let localScan = 0;
 async function refreshLocal() {
@@ -101,7 +102,7 @@ function message(text) {
 
 function applyLanguage() {
   document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
-  document.title = t("Locket 录音客户端");
+  document.title = t("Locket Desktop");
   ui.language.textContent = language === "zh" ? "English" : "中文";
   ui.language.title = t("切换语言");
   ui.language.lang = language === "zh" ? "en" : "zh-CN";
@@ -142,6 +143,8 @@ function render(status = current) {
   const setupDisabled = busy || Boolean(capture) || isVoiceActive || clientUpdateApplying;
   const localState = localBackend.state;
   const localDisabled = setupDisabled || connecting || backendUpdateBusy;
+  ui["local-recovery"].hidden = !localFailed && localState !== "unavailable";
+  ui["local-recheck"].disabled = localDisabled;
   ui["local-status"].textContent = t({
     checking: "正在检测本地后端…", running: "本地后端正在运行", stopped: "已安装，未启动",
     not_installed: "未检测到本地后端", unavailable: "无法确认本地后端状态，请检查端口 8765。",
@@ -742,6 +745,10 @@ ui["cancel-reauth"].onclick = () => {
   message("");
   render();
 };
+ui["local-recheck"].onclick = () => task(async () => {
+  await refreshLocal();
+  localFailed = false;
+});
 function localTask(action) {
   return task(async () => {
     ++localScan;
@@ -749,7 +756,11 @@ function localTask(action) {
     localProtectedConsoleUrl = "";
     progressMessage = "";
     try {
+      localFailed = false;
       await action();
+    } catch (error) {
+      localFailed = true;
+      throw error;
     } finally {
       progressMessage = "";
       await refreshLocal();

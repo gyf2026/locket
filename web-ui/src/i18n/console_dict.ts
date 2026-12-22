@@ -302,7 +302,7 @@ export const CONSOLE_UI: Record<string, string> = {
   "一次性授权链接已生成": "One-time authorization link created",
   "已开启局域网接入并生成授权链接，请重启服务后在客户端配对": "LAN access enabled and authorization link created. Restart Locket, then pair in the recorder.",
   "已自动开启 Tailscale Funnel 并生成授权链接": "Tailscale Funnel enabled and authorization link created",
-  "打开目标电脑上的 Locket 录音客户端，粘贴此授权链接并点击「配对并连接」。链接 10 分钟内有效，使用一次后立即失效。": "Open Locket Recorder on the other computer, paste this link, and click Pair & connect. Valid for 10 minutes and single-use.",
+  "打开目标电脑上的 Locket Desktop，粘贴此授权链接并点击「配对并连接」。链接 10 分钟内有效，使用一次后立即失效。": "Open Locket Desktop on the other computer, paste this link, and click Pair & connect. Valid for 10 minutes and single-use.",
   "已开启局域网接入并下载配置，请重启服务使其生效": "LAN access enabled and configuration downloaded. Restart Locket to apply.",
   "已自动开启 Tailscale Funnel 并下载配置": "Tailscale Funnel enabled and configuration downloaded",
   "Tailscale Funnel 已开启，但未获取到公网地址，请刷新后重试。": "Tailscale Funnel started, but no public URL was returned. Refresh and try again.",

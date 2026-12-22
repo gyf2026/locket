@@ -1,11 +1,11 @@
-# Locket Recorder installer for Windows. Run again to upgrade; saved connection and queued audio are kept.
+# Locket Desktop installer for Windows. Run again to upgrade; saved connection and queued audio are kept.
 #
 #   powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-recorder.ps1 | iex"
 #
 # Environment variables:
 #   LOCKET_MIRROR    optional GitHub download mirror prefix (e.g. https://gh-proxy.org)
 #   LOCKET_VERSION   release tag to install (default latest)
-#   LOCKET_NO_START  set to 1 to skip launching Locket Recorder at the end
+#   LOCKET_NO_START  set to 1 to skip launching Locket Desktop at the end
 #   LOCKET_FULL_INSTALL  set to 1 to skip the incremental update and run the full installer
 #
 # This file is ASCII only so that it works both through "irm | iex" and when saved and run directly.
@@ -203,7 +203,7 @@ function Close-InstalledRecorder {
         Where-Object { $_.Path -eq $Binary }
     if (-not $running) { return }
 
-    Write-Host "Waiting for Locket Recorder to exit..."
+    Write-Host "Waiting for Locket Desktop to exit..."
     if (Test-Path -LiteralPath (Join-Path (Split-Path $Binary) "resources\locket-shell-v3.txt")) {
         Start-Process -FilePath $Binary -ArgumentList "--quit-for-update" | Out-Null
     } else {
@@ -218,7 +218,7 @@ function Close-InstalledRecorder {
             Where-Object { $_.Path -eq $Binary })) { return }
         Start-Sleep -Milliseconds 500
     }
-    throw [System.OperationCanceledException]::new("Locket Recorder is still running. Stop recording, wait for uploads, quit from the system tray and retry.")
+    throw [System.OperationCanceledException]::new("Locket Desktop is still running. Stop recording, wait for uploads, quit from the system tray and retry.")
 }
 
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("locket-recorder-" + [System.Guid]::NewGuid().ToString("N"))
@@ -310,17 +310,17 @@ try {
     Unblock-File -LiteralPath $SetupPath -ErrorAction SilentlyContinue
 
     Close-InstalledRecorder -Binary $Binary
-    Write-Host "Installing Locket Recorder..."
+    Write-Host "Installing Locket Desktop..."
     $LogPath = "$TempDir.log"
     $SetupArgs = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /MERGETASKS=desktopicon /LOG=`"$LogPath`""
     $Proc = Start-Process -FilePath $SetupPath -ArgumentList $SetupArgs -Wait -PassThru
     if ($Proc.ExitCode -ne 0) {
-        $Hint = if ($Proc.ExitCode -eq 5) { " Quit Locket Recorder from the system tray and retry." } else { "" }
+        $Hint = if ($Proc.ExitCode -eq 5) { " Quit Locket Desktop from the system tray and retry." } else { "" }
         throw "Installer exited with code $($Proc.ExitCode).$Hint Setup log: $LogPath"
     }
     Remove-Item -LiteralPath $LogPath -Force -ErrorAction SilentlyContinue
 
-    Write-Host "Locket Recorder is installed (Desktop & Start menu shortcuts created)."
+    Write-Host "Locket Desktop is installed (Desktop & Start menu shortcuts created)."
 
     if ($env:LOCKET_NO_START -ne "1" -and (Test-Path -LiteralPath $Binary -PathType Leaf)) {
         Start-Process -FilePath $Binary | Out-Null

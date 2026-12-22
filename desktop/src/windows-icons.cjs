@@ -4,16 +4,21 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 
 const appId = "com.locket.recorder";
-const name = "Locket Recorder";
+const name = "Locket Desktop";
 
 async function updateShortcuts(app, shell, execPath, icon) {
-  const marker = icon + ".links";
+  const marker = icon + ".desktop.links";
   if (await fs.readFile(marker, "utf8").catch(() => "") === execPath) return;
   const previous = path.join(app.getPath("userData"), "locket-squirrel-v1.ico.links");
-  const migrated = await fs.readFile(previous, "utf8").catch(() => "") === execPath;
+  const migrated = await fs.readFile(icon + ".links", "utf8").catch(() => "") === execPath || await fs.readFile(previous, "utf8").catch(() => "") === execPath;
   const folders = [app.getPath("desktop"), path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs")];
   for (const folder of folders) {
     const link = path.join(folder, name + ".lnk");
+    const oldLink = path.join(folder, "Locket Recorder.lnk");
+    if (migrated && !await fs.lstat(link).catch(() => null) && await fs.lstat(oldLink).catch(() => null)
+        && shell.readShortcutLink(oldLink).target.toLowerCase() === execPath.toLowerCase()) {
+      await fs.rename(oldLink, link);
+    }
     const exists = await fs.lstat(link).then(() => true, error => {
       if (error.code === "ENOENT") return false;
       throw error;

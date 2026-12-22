@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.64] - 2026-12-22
+
+- Start with a goal in the console and try shared tasks without a model. The new preset is opt-in.
+- Locket Desktop provides server installation, voice capture and updates. Existing recorder filenames and data locations remain compatible.
+- Simplify the English and Chinese installation guides and retire superseded console reviews.
+
 ## [1.7.63] - 2026-12-22
 
 - Improved speaker continuity across recordings and handling of brief replies in multi-speaker conversations. Punctuation no longer creates speaker identities.

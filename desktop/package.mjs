@@ -80,6 +80,7 @@ try {
   await rename(pendingManifest, manifestOut);
   if (platform === "darwin") {
     const app = path.join(result, "Locket Recorder.app");
+    execFileSync("plutil", ["-replace", "CFBundleDisplayName", "-string", "Locket Desktop", path.join(app, "Contents/Info.plist")]);
     execFileSync("codesign", ["--force", "--sign", "-", "--deep", app], { stdio: "inherit" });
     execFileSync("ditto", ["-c", "-k", "--norsrc", "--keepParent", app, pendingArchive], { stdio: "inherit" });
   } else if (platform === "win32") {

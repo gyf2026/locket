@@ -25,6 +25,7 @@ export const agentPresets = [
   { label: "仅上报", scopes: reports },
   { label: "仅查询", scopes: queries },
   { label: "双向读写", scopes: [...reports, ...queries] },
+  { label: "共享待办", scopes: ["commitments:read", "commitments:write"] },
 ];
 
 export function agentManagerScopes(available: string[]) {

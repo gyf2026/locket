@@ -52,3 +52,8 @@ test("active labels, IDs and built-in names are reserved, deleted labels can be 
   assert(!nameTaken("电脑 A", rows, "desk"));
   assert(!nameTaken("旧手机", rows));
 });
+
+test("shared tasks are opt-in and confined to commitments", () => {
+  assert.equal(agentPresets[0].label, "仅上报");
+  assert.deepEqual(agentPresets.find(p => p.label === "共享待办").scopes, ["commitments:read", "commitments:write"]);
+});

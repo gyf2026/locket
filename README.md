@@ -7,9 +7,20 @@
 
 **Keep decisions, project history and personal memories on your own computer or server. Let authorized AI assistants pick up where you left off.**
 
-For example, after one assistant reports a design decision and Locket organizes it, another assistant can retrieve the decision over MCP, check the evidence and see whether it was confirmed. Each connection has its own access limits.
+## Choose one installation path
 
-[Install the service](#native-backend-installer) and [connect an agent](#connect-an-agent-mcp). No recorder, microphone or dedicated device is required. To add conversations, choose an audio file, [desktop recorder](#local-use-with-locket-recorder), browser or compatible device.
+1. **Have an AI assistant with terminal access?** Copy the prompt below.
+2. **Installing yourself on Windows 11 or macOS?** [Download Locket Desktop](https://github.com/gyf2026/locket-memory/releases/latest) and select **Install server locally**. It handles voice capture, offline uploads and updates. AI memory works without a microphone. [Packages and scripts](#local-use-with-locket-desktop)
+3. **Linux, server or Docker?** See [remote deployment](#remote-and-cloud-deployment) or the [native installer](#native-backend-installer). Already running? [Connect an agent](#connect-an-agent-mcp).
+
+```text
+Follow https://github.com/gyf2026/locket-memory/blob/main/docs/AGENT_DEPLOY.md
+Check for existing installations, then install and verify the local Locket Memory server.
+Ask whether I want Locket Desktop. Guide me through my first task and verify the result.
+Ask before granting access, recording or sending data to cloud services.
+```
+
+Open [the local console](http://localhost:8765/) → **Getting started**. Choose **Shared tasks** and select the same preset when connecting an assistant. It allows reading and writing tasks, commitments and decision follow-ups. No model required.
 
 [中文说明](README.zh-CN.md) · [Agent deployment](docs/AGENT_DEPLOY.md) · [Capabilities (Chinese)](docs/CAPABILITIES.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Privacy](docs/PRIVACY.md) · [API contract](docs/API_CONTRACT.md) · [Glossary](docs/GLOSSARY.md) · [Changelog](CHANGELOG.md)
 
@@ -30,6 +41,158 @@ Two assistants with to-do permissions are enough — no backend LLM is required.
 | First-run setup | A day of memories |
 |---|---|
 | ![Admin console: pick a model provider](docs/images/console-overview-en.png) | ![Memories: summary with to-dos, topics and people](docs/images/console-memories-en.png) |
+
+## Quick Start (No Hardware Needed)
+
+### Deploy with an AI Agent (Recommended for Automation)
+
+Hand this repository and [`docs/AGENT_DEPLOY.md`](docs/AGENT_DEPLOY.md) ([中文版](docs/AGENT_DEPLOY.zh-CN.md)) to any AI Agent with shell access as a **recommended 3-stage guide** (adaptable to your explicit instructions):
+
+1. **Automatically deploy & verify the backend** non-interactively (no GUI prompts, machine-readable checks via `/api/status`, `locket status --json`, `locket doctor --json`).
+2. **Ask whether to install Locket Desktop** via the official script (`install-recorder.sh` / `install-recorder.ps1`) on macOS or Windows.
+3. **Ask how to finish setup** — self-configure in the Web Console (`http://localhost:8765/`) or configure interactively with the Agent via the local `/api/admin/*` API or CLI (sensitive options allowed with your explicit confirmation).
+
+The Agent always communicates with you in your own language throughout every stage.
+
+Non-interactive backend install snippet (macOS / Linux):
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install.sh | LOCKET_DEFAULTS=1 LOCKET_NO_START=1 sh
+"$HOME/.local/bin/locket" service install && "$HOME/.local/bin/locket" service start
+```
+
+### Platform usage
+
+- **Windows 11 trial**. Run `install-recorder.ps1` from PowerShell to install and launch Locket Desktop, then choose **Install server locally** inside Locket Desktop. This keeps the desktop flow while avoiding SmartScreen friction from directly opening an unsigned installer.
+- **macOS trial**. Run `install-recorder.sh` from Terminal to install and launch Locket Desktop, then connect or install the local server inside Locket Desktop. This avoids directly opening an unsigned `Locket Recorder.app`.
+- **Linux**. Use the native installer below or the source installation instructions. Open `http://localhost:8765/` after the service starts.
+- **Docker**. Follow the [Docker](#docker) section. Containers cannot read the host microphone by default, so use an Agent, phone browser, audio file, or compatible device.
+
+Windows and macOS trial users do not need Git or Python. The command-line Locket Desktop installer downloads and verifies the desktop client, then Locket Desktop downloads and verifies the local backend when you confirm installation. For shared trials, prefer separate local installs. If people must access one instance, configure HTTPS or Tailscale, enable public access protection, and create separate least-privilege Agent connections. Never share the owner token or expose `http://127.0.0.1:8765` directly.
+
+### Connect an agent without recording
+
+1. Install the core service with the [native installer](#native-backend-installer) or [from source](#backend-install-from-source-git). Configure a local or approved cloud language model for memory organization and summaries. Recording components are optional.
+2. Grant each agent its own permissions. The console defaults to report-only for new connections. Chat turns and daily memories share a grant separate from project progress. Reports may include original user messages. The tool list follows current grants and puts common tools first. Check identity and sync policy with `get_my_permissions`. Use `get_handoff` when resuming a project.
+3. When authorized, use separate `report` items for user requirements and actual progress. `pending` confirms receipt. `organizer_model` reports the latest extraction status. Existing facts remain readable if inference fails.
+
+Owners can select or create a project when creating a connection. Edit a connection to check successful calls under the current grant. If a stdio report returns `waiting_for=serve`, check the background service before doing anything else. The report is already stored.
+
+In the material rules editor, customize **Project organization and consolidation** or choose **Update organizer rules**. To update MCP guidance, open **Agents** and select **Update MCP guidance** at the top. Updates fetch JSON from Locket’s main branch and keep local overrides. Restoring repository defaults clears material rule overrides. Reporting and handoff guidance and supported topic aliases refresh with policy. New tools or transport changes still require backend support.
+
+### Local use with Locket Desktop
+
+For upgrade compatibility, app files, scripts and downloads retain their Recorder names.
+
+For Windows and macOS, the recommended way to install Locket Desktop is the command-line script:
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-recorder.ps1 | iex"
+```
+
+macOS (Terminal):
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-recorder.sh | sh
+```
+
+After opening Locket Desktop, select **Install server locally** or **Start and connect to local server**, then open the console.
+
+1. Download **Locket Desktop** from [GitHub Releases](https://github.com/gyf2026/locket-memory/releases/latest). On macOS, choose the ZIP for Apple Silicon (`arm64`) or Intel (`x64`), extract it, and open **Locket Recorder.app**. On Windows, run `recorder-locket-windows-x64-setup.exe`.
+2. Check **Local server**. Select **Connect to local server** if it is running, or **Start and connect to local server** if it is installed but stopped. If no installation is detected, choose **Install server locally** and confirm the destination. The recorder downloads and verifies the official backend package, then starts it on `127.0.0.1:8765`.
+3. Open the console from the recorder to configure transcription, organization, or Agent connections. When Funnel is enabled, the recorder can pair automatically with the local server it installed. If a console password is set, sign in through the browser. To use the recorder, select **Start recording and uploading** and grant microphone access. Use **Check for updates** in the console to pick up newer backend-only releases.
+
+### Remote and cloud deployment
+
+1. Install and start the backend on the host. Use the native backend installer below, or follow the [Docker instructions](#docker).
+2. Open the console through an address reachable from your devices. For remote access, configure Tailscale or an HTTPS reverse proxy. Before exposing the service publicly, enable [Public Access Protection](#public-access-protection).
+3. To connect a desktop recorder, go to **Console → Features → Terminals → Add device → Add Mac** or **Add Windows**, and generate a one-time authorization link. If several connection methods appear, choose one the device can reach. Paste it into **Connect to another device** in Locket Desktop. For an Agent-only setup, connect through [MCP](#connect-an-agent-mcp).
+
+### Native backend installer
+
+From v1.7.13, the recorder checks the latest combined release manifest. Backend installation and online updates use a separate [backend version file](https://raw.githubusercontent.com/gyf2026/locket-memory/updates/backend.json), with the release list as a fallback. Routine checks need no GitHub token or REST API quota.
+
+Use this route for a standalone server, a Linux desktop, or a command-line installation.
+
+macOS or Linux:
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket-memory/main/install.ps1 | iex"
+```
+
+The installer sets up [uv](https://docs.astral.sh/uv/) (which brings Python 3.12), downloads Locket to `~/Locket` (no git required), installs dependencies and opens the console. On Windows the first install starts only the core in the background. You can close the terminal once startup completes. Use the console to select features, models, download mirrors and startup at login. Re-running upgrades Locket while keeping your data, config, and API keys. Set `LOCKET_HOME` to customize the install directory.
+
+For Windows and macOS trials, use the command-line Locket Desktop installer first, then install the local backend from inside Locket Desktop. Use the backend installer below as a fallback for servers, headless machines, or systems that block the desktop package.
+
+**Desktop shortcut**. On Windows and macOS, double-click the Locket squirrel on the desktop to open the web console. It starts the local server if needed. Closing the recorder window keeps recording and uploading. Choose Quit from the Windows tray or Mac menu bar to exit.
+
+**Uninstall on Windows**. Open Installed apps from the recorder’s Uninstall recorder button or the local console under System & Data → Maintenance → Uninstall Windows server. Back up first, check pending uploads, quit the recorder, and close foreground and MCP sessions. Select Locket Desktop or verify the folder and select Locket Server. Removing the server keeps data, settings and models.
+
+Background service management: `uv run --no-sync locket service install`, `start`, `stop`, `status`, `uninstall` (or toggle in **General & privacy**).
+
+If Windows reports port 8765 in use, identify the listener in PowerShell with `Get-NetTCPConnection -LocalPort 8765 -State Listen | Select-Object LocalAddress, OwningProcess`. Avoid killing a process by port. Stop a foreground Locket with Ctrl+C in its own terminal. Update a recorder-managed backend from the recorder. If the logon task was registered and only startup failed, free the port and run `uv run --no-sync locket service start` in the intended installation’s `server` directory. You do not need another fresh install.
+
+### Backend install from source (git)
+
+Requires [git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
+#### macOS
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh     # install uv, then open a new terminal
+git clone https://github.com/gyf2026/locket-memory.git
+cd locket-memory/server
+uv sync --locked --no-dev --inexact
+uv run --no-sync locket serve     # starts server and opens the admin console
+```
+
+Grant microphone permission to your terminal app if you enable the laptop mic.
+
+#### Windows (PowerShell)
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+git clone https://github.com/gyf2026/locket-memory.git
+cd locket-memory\server
+uv sync --locked --no-dev --inexact
+uv run --no-sync locket serve
+```
+
+Allow "Private networks" if Windows Defender Firewall prompts for Python.
+
+#### Linux
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+git clone https://github.com/gyf2026/locket-memory.git
+cd locket-memory/server
+uv sync --locked --no-dev --inexact
+uv run --no-sync locket serve
+```
+
+### Optional components
+
+The commands above install the core service. For meeting transcription, run `uv run --no-sync locket features --scenes agent meetings --install` in `server`, restart the service, then select a local model or configure cloud transcription. Add `--enable mic` for a host microphone (Linux also needs `libportaudio2`). Add `--semantic-runtime` for semantic search. This CLI command installs runtimes only. Apply the recommended settings in the console to prepare missing models.
+
+Narration defaults to off. Enable playback in **Console → Features → Terminals → Playback settings**. Console playback works independently of recording and voiceprints. Pairing a device leaves narration off. Inspect selections with `uv run --no-sync locket features` and task endpoints with `uv run --no-sync locket model-routes`.
+
+### First-run configuration
+
+1. If deploying via an Agent with host access, run the installer and verify `http://localhost:8765/api/status` and `locket doctor --json` (see [`docs/AGENT_DEPLOY.md`](docs/AGENT_DEPLOY.md)). Check existing installations before reinstalling. You can skip LLM setup if only using direct to-dos or reading existing facts.
+2. Open **Console → Features → Agents → Add connection**, choose the runtime location and client, and assign minimal scopes. Have the assistant call `get_my_permissions` to verify tools. The management preset includes sensitive scopes and cross-source deletion — grant it only to trusted assistants.
+3. For automatic organization, test and enable a default model under **Console → Features → Models → Memory organization**. Summaries, organization, and Q&A share it unless overridden by task. Verify with one approved report; a `pending` receipt confirms receipt only.
+
+- **Safe startup defaults**: `sources.mic.auto_start` and eager ASR download are disabled by default so starting Locket won't open your mic or download large models unexpectedly. When ready for local transcription, select and download **SenseVoiceSmall-int8** or a **Whisper** model on the **Speech Recognition** page (or set `HF_ENDPOINT=https://hf-mirror.com` in mainland China).
+- **Enable organization and Q&A.** In Organization settings, choose an organizing model such as GLM, DeepSeek, OpenAI, OpenRouter, or local Ollama. For a cloud provider, review the data disclosure prompt. When running the server by hand on a headless host, use `uv run --no-sync locket serve --no-browser`.
+- **Voiceprints**: Enroll samples on the **Voiceprint** page. Matching checks compatible samples across the same backend, starting with the recording device. Close matches between different people stay anonymous. Pause any input or all inputs anytime from the top bar.
 
 ## Ways to use Locket
 
@@ -90,156 +253,6 @@ For example, a second assistant can check the design reference behind a client d
 Project handoffs group explicitly tagged requirements, failed attempts and verification records separately from recent updates. Use `locket features --no-insights` to turn off proactive clues across HTTP and stdio, and `locket features --insights` to restore them.
 
 Project handoffs can include authorized evidence and clues about commitments, preferences or conflicts. Reviewing a clue does not authorize an external action. See the [API contract](docs/API_CONTRACT.md). Visual Q&A, semantic image search and live camera capture are unavailable.
-
-## Quick Start (No Hardware Needed)
-
-### Deploy with an AI Agent (Recommended for Automation)
-
-Hand this repository and [`docs/AGENT_DEPLOY.md`](docs/AGENT_DEPLOY.md) ([中文版](docs/AGENT_DEPLOY.zh-CN.md)) to any AI Agent with shell access as a **recommended 3-stage guide** (adaptable to your explicit instructions):
-
-1. **Automatically deploy & verify the backend** non-interactively (no GUI prompts, machine-readable checks via `/api/status`, `locket status --json`, `locket doctor --json`).
-2. **Ask whether to install Locket Recorder** via the official script (`install-recorder.sh` / `install-recorder.ps1`) on macOS or Windows.
-3. **Ask how to finish setup** — self-configure in the Web Console (`http://localhost:8765/`) or configure interactively with the Agent via the local `/api/admin/*` API or CLI (sensitive options allowed with your explicit confirmation).
-
-The Agent always communicates with you in your own language throughout every stage.
-
-Non-interactive backend install snippet (macOS / Linux):
-
-```bash
-curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install.sh | LOCKET_DEFAULTS=1 LOCKET_NO_START=1 sh
-"$HOME/.local/bin/locket" service install && "$HOME/.local/bin/locket" service start
-```
-
-### Platform usage
-
-- **Windows 11 trial**. Run `install-recorder.ps1` from PowerShell to install and launch the Recorder, then choose **Install server locally** inside the Recorder. This keeps the desktop flow while avoiding SmartScreen friction from directly opening an unsigned installer.
-- **macOS trial**. Run `install-recorder.sh` from Terminal to install and launch the Recorder, then connect or install the local server inside the Recorder. This avoids directly opening an unsigned `Locket Recorder.app`.
-- **Linux**. Use the native installer below or the source installation instructions. Open `http://localhost:8765/` after the service starts.
-- **Docker**. Follow the [Docker](#docker) section. Containers cannot read the host microphone by default, so use an Agent, phone browser, audio file, or compatible device.
-
-Windows and macOS trial users do not need Git or Python. The command-line Recorder installer downloads and verifies the desktop client, and the Recorder then downloads and verifies the local backend. For shared trials, prefer separate local installs. If people must access one instance, configure HTTPS or Tailscale, enable public access protection, and create separate least-privilege Agent connections. Never share the owner token or expose `http://127.0.0.1:8765` directly.
-
-### Connect an agent without recording
-
-1. Install the core service with the [native installer](#native-backend-installer) or [from source](#backend-install-from-source-git). Configure a local or approved cloud language model for memory organization and summaries. Recording components are optional.
-2. Grant each agent its own permissions. The console defaults to report-only for new connections. Chat turns and daily memories share a grant separate from project progress. Reports may include original user messages. The tool list follows current grants and puts common tools first. Check identity and sync policy with `get_my_permissions`. Use `get_handoff` when resuming a project.
-3. When authorized, use separate `report` items for user requirements and actual progress. `pending` confirms receipt. `organizer_model` reports the latest extraction status. Existing facts remain readable if inference fails.
-
-Owners can select or create a project when creating a connection. Edit a connection to check successful calls under the current grant. If a stdio report returns `waiting_for=serve`, check the background service before doing anything else. The report is already stored.
-
-In the material rules editor, customize **Project organization and consolidation** or choose **Update organizer rules**. To update MCP guidance, open **Agents** and select **Update MCP guidance** at the top. Updates fetch JSON from Locket’s main branch and keep local overrides. Restoring repository defaults clears material rule overrides. Reporting and handoff guidance and supported topic aliases refresh with policy. New tools or transport changes still require backend support.
-
-### Local use with Locket Recorder
-
-For Windows and macOS, the recommended way to install the desktop Recorder is the command-line script:
-
-Windows (PowerShell):
-
-```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-recorder.ps1 | iex"
-```
-
-macOS (Terminal):
-
-```bash
-curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-recorder.sh | sh
-```
-
-After opening Recorder, select **Install server locally** or **Start and connect to local server**, then open the console.
-
-1. Download **Locket Recorder** from [GitHub Releases](https://github.com/gyf2026/locket-memory/releases/latest). On macOS, choose the ZIP for Apple Silicon (`arm64`) or Intel (`x64`), extract it, and open **Locket Recorder.app**. On Windows, run `recorder-locket-windows-x64-setup.exe`.
-2. Check **Local server**. Select **Connect to local server** if it is running, or **Start and connect to local server** if it is installed but stopped. If no installation is detected, choose **Install server locally** and confirm the destination. The recorder downloads and verifies the official backend package, then starts it on `127.0.0.1:8765`.
-3. Open the console from the recorder to configure transcription, organization, or Agent connections. When Funnel is enabled, the recorder can pair automatically with the local server it installed. If a console password is set, sign in through the browser. To use the recorder, select **Start recording and uploading** and grant microphone access. Use **Check for updates** in the console to pick up newer backend-only releases.
-
-### Remote and cloud deployment
-
-1. Install and start the backend on the host. Use the native backend installer below, or follow the [Docker instructions](#docker).
-2. Open the console through an address reachable from your devices. For remote access, configure Tailscale or an HTTPS reverse proxy. Before exposing the service publicly, enable [Public Access Protection](#public-access-protection).
-3. To connect a desktop recorder, go to **Console → Features → Terminals → Add device → Add Mac** or **Add Windows**, and generate a one-time authorization link. If several connection methods appear, choose one the device can reach. Paste it into **Connect to another device** in Locket Recorder. For an Agent-only setup, connect through [MCP](#connect-an-agent-mcp).
-
-### Native backend installer
-
-From v1.7.13, the recorder checks the latest combined release manifest. Backend installation and online updates use a separate [backend version file](https://raw.githubusercontent.com/gyf2026/locket-memory/updates/backend.json), with the release list as a fallback. Routine checks need no GitHub token or REST API quota.
-
-Use this route for a standalone server, a Linux desktop, or a command-line installation.
-
-macOS or Linux:
-
-```bash
-curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install.sh | sh
-```
-
-Windows (PowerShell):
-
-```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf2026/locket-memory/main/install.ps1 | iex"
-```
-
-The installer sets up [uv](https://docs.astral.sh/uv/) (which brings Python 3.12), downloads Locket to `~/Locket` (no git required), installs dependencies and opens the console. On Windows the first install starts only the core in the background. You can close the terminal once startup completes. Use the console to select features, models, download mirrors and startup at login. Re-running upgrades Locket while keeping your data, config, and API keys. Set `LOCKET_HOME` to customize the install directory.
-
-For Windows and macOS trials, use the command-line Recorder installer first, then install the local backend from inside Recorder. Use the backend installer below as a fallback for servers, headless machines, or systems that block the desktop package.
-
-**Desktop shortcut**. On Windows and macOS, double-click the Locket squirrel on the desktop to open the web console. It starts the local server if needed. Closing the recorder window keeps recording and uploading. Choose Quit from the Windows tray or Mac menu bar to exit.
-
-**Uninstall on Windows**. Open Installed apps from the recorder’s Uninstall recorder button or the local console under System & Data → Maintenance → Uninstall Windows server. Back up first, check pending uploads, quit the recorder, and close foreground and MCP sessions. Select Locket Recorder or verify the folder and select Locket Server. Removing the server keeps data, settings and models.
-
-Background service management: `uv run --no-sync locket service install`, `start`, `stop`, `status`, `uninstall` (or toggle in **General & privacy**).
-
-If Windows reports port 8765 in use, identify the listener in PowerShell with `Get-NetTCPConnection -LocalPort 8765 -State Listen | Select-Object LocalAddress, OwningProcess`. Avoid killing a process by port. Stop a foreground Locket with Ctrl+C in its own terminal. Update a recorder-managed backend from the recorder. If the logon task was registered and only startup failed, free the port and run `uv run --no-sync locket service start` in the intended installation’s `server` directory. You do not need another fresh install.
-
-### Backend install from source (git)
-
-Requires [git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv/getting-started/installation/).
-
-#### macOS
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh     # install uv, then open a new terminal
-git clone https://github.com/gyf2026/locket-memory.git
-cd locket-memory/server
-uv sync --locked --no-dev --inexact
-uv run --no-sync locket serve     # starts server and opens the admin console
-```
-
-Grant microphone permission to your terminal app if you enable the laptop mic.
-
-#### Windows (PowerShell)
-
-```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-git clone https://github.com/gyf2026/locket-memory.git
-cd locket-memory\server
-uv sync --locked --no-dev --inexact
-uv run --no-sync locket serve
-```
-
-Allow "Private networks" if Windows Defender Firewall prompts for Python.
-
-#### Linux
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-git clone https://github.com/gyf2026/locket-memory.git
-cd locket-memory/server
-uv sync --locked --no-dev --inexact
-uv run --no-sync locket serve
-```
-
-### Optional components
-
-The commands above install the core service. For meeting transcription, run `uv run --no-sync locket features --scenes agent meetings --install` in `server`, restart the service, then select a local model or configure cloud transcription. Add `--enable mic` for a host microphone (Linux also needs `libportaudio2`). Add `--semantic-runtime` for semantic search. This CLI command installs runtimes only. Apply the recommended settings in the console to prepare missing models.
-
-Narration defaults to off. Enable playback in **Console → Features → Terminals → Playback settings**. Console playback works independently of recording and voiceprints. Pairing a device leaves narration off. Inspect selections with `uv run --no-sync locket features` and task endpoints with `uv run --no-sync locket model-routes`.
-
-### First-run configuration
-
-1. If deploying via an Agent with host access, run the installer and verify `http://localhost:8765/api/status` and `locket doctor --json` (see [`docs/AGENT_DEPLOY.md`](docs/AGENT_DEPLOY.md)). Check existing installations before reinstalling. You can skip LLM setup if only using direct to-dos or reading existing facts.
-2. Open **Console → Features → Agents → Add connection**, choose the runtime location and client, and assign minimal scopes. Have the assistant call `get_my_permissions` to verify tools. The management preset includes sensitive scopes and cross-source deletion — grant it only to trusted assistants.
-3. For automatic organization, test and enable a default model under **Console → Features → Models → Memory organization**. Summaries, organization, and Q&A share it unless overridden by task. Verify with one approved report; a `pending` receipt confirms receipt only.
-
-- **Safe startup defaults**: `sources.mic.auto_start` and eager ASR download are disabled by default so starting Locket won't open your mic or download large models unexpectedly. When ready for local transcription, select and download **SenseVoiceSmall-int8** or a **Whisper** model on the **Speech Recognition** page (or set `HF_ENDPOINT=https://hf-mirror.com` in mainland China).
-- **Enable organization and Q&A.** In Organization settings, choose an organizing model such as GLM, DeepSeek, OpenAI, OpenRouter, or local Ollama. For a cloud provider, review the data disclosure prompt. When running the server by hand on a headless host, use `uv run --no-sync locket serve --no-browser`.
-- **Voiceprints**: Enroll samples on the **Voiceprint** page. Matching checks compatible samples across the same backend, starting with the recording device. Close matches between different people stay anonymous. Pause any input or all inputs anytime from the top bar.
 
 ## Long-term Profile, Recent Focus, and Memory Rules
 
@@ -376,7 +389,7 @@ Open `http://localhost:8765/` and sign in with the `owner` token. Data, models, 
 - `skills/locket-admin/` Agent Skill for remote HTTPS administration
 - `docs/` Architecture, privacy, API contract, capabilities, and Agent deployment playbooks (`AGENT_DEPLOY.md`, `AGENT_DEPLOY.zh-CN.md`)
 - `.kiro/` Engineering guidance and verification hooks
-- `install.sh`, `install.ps1` Native backend installers; `install-recorder.sh`, `install-recorder.ps1` Desktop Recorder installers
+- `install.sh`, `install.ps1` Native backend installers; `install-recorder.sh`, `install-recorder.ps1` Desktop Locket Desktop installers
 - `docker-compose.yml`, `locket.env.example` Container deployment config; `.github/workflows/` CI tests and `release.yml` release automation
 
 ## Development

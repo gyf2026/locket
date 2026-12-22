@@ -4,9 +4,9 @@
 
 This playbook is for an AI Agent with shell access to the target machine (or Docker host) that has been asked to deploy **Locket Memory** (`gyf2026/locket-memory`).
 
-This guide provides a **recommended 3-stage flow** — adapt it to the user's environment and explicit instructions (if the user already specified preferences such as Docker-only or skipping the Recorder, follow them directly):
+This guide provides a **recommended 3-stage flow** — adapt it to the user's environment and explicit instructions (if the user already specified preferences such as Docker-only or skipping Locket Desktop, follow them directly):
 1. **Stage 1 (fully automatic):** Run preflight checks, install and start the Locket backend non-interactively, and verify it with machine-readable checks. Avoid stopping for routine prompts or launching GUI installers during Stage 1.
-2. **Stage 2 (ask the user):** On macOS or Windows, ask whether the user wants to install the optional **Locket Recorder** desktop client via the official installer script. Skip on Linux/headless/Docker.
+2. **Stage 2 (ask the user):** On macOS or Windows, ask whether the user wants to install the optional **Locket Desktop** desktop client via the official installer script. Skip on Linux/headless/Docker.
 3. **Stage 3 (ask the user):** Ask whether the user wants to **self-configure in the Web Console** or **configure interactively through you (the Agent)**.
 
 > [!IMPORTANT]
@@ -158,10 +158,10 @@ Report briefly:
 
 ---
 
-## Stage 2 — Ask whether to install the desktop Recorder client (script-based)
+## Stage 2 — Ask whether to install the Locket Desktop client (script-based)
 
-- **On macOS or Windows:** Ask the user explicitly whether they want to install **Locket Recorder** (the optional tray/menu-bar desktop microphone client with offline buffering and auto-upload; not needed if they only want MCP cross-agent memory).
-- **On Linux, headless servers, or Docker:** Briefly note that Locket Recorder is for macOS and Windows only, and skip directly to Stage 3.
+- **On macOS or Windows:** Ask the user explicitly whether they want to install **Locket Desktop** (the optional desktop app for local server installation, voice capture, offline uploads and updates; not needed if they only want MCP cross-agent memory).
+- **On Linux, headless servers, or Docker:** Briefly note that Locket Desktop is for macOS and Windows only, and skip directly to Stage 3.
 
 If the user confirms installation, run the official installer script (avoids unsigned app Gatekeeper/SmartScreen warnings and verifies SHA-256 checksums):
 
@@ -183,7 +183,7 @@ Supported environment variables for both scripts:
 - `LOCKET_NO_START=1` — skip launching the app after installation
 - `LOCKET_FULL_INSTALL=1` — skip incremental `app.asar` update and install the full package
 
-After installation, note that Locket Recorder automatically detects the local server on `127.0.0.1:8765`. For a remote backend, pair it using a one-time link from **Console → Features → Terminals → Add device**.
+After installation, note that Locket Desktop automatically detects the local server on `127.0.0.1:8765`. For a remote backend, pair it using a one-time link from **Console → Features → Terminals → Add device**.
 
 ---
 
@@ -283,8 +283,8 @@ This guide does not block the Agent from configuring any supported Locket settin
 
 ## Quick troubleshooting
 
-- **Port `8765` already in use:** Inspect the owning process (`lsof -iTCP:8765 -sTCP:LISTEN` on macOS/Linux, `Get-NetTCPConnection -LocalPort 8765 -State Listen | Select-Object LocalAddress, OwningProcess` on Windows). Stop a foreground Locket with Ctrl+C in its terminal; update a Recorder-managed backend from inside Recorder.
+- **Port `8765` already in use:** Inspect the owning process (`lsof -iTCP:8765 -sTCP:LISTEN` on macOS/Linux, `Get-NetTCPConnection -LocalPort 8765 -State Listen | Select-Object LocalAddress, OwningProcess` on Windows). Stop a foreground Locket with Ctrl+C in its terminal; update a desktop-managed backend from inside Locket Desktop.
 - **`locket: command not found`:** Call `~/.local/bin/locket` (Windows: `%USERPROFILE%\.local\bin\locket.cmd`) or run `uv run --no-sync locket` inside `~/Locket/server`.
 - **GitHub download timeout:** Re-run the installer with `LOCKET_MIRROR=https://ghfast.top` (or another trusted HTTPS mirror prefix), or verify outbound access.
 - **Headless `service install` unsupported:** Run `locket serve --no-browser --log-file ...` under your preferred supervisor (systemd system unit, tmux, Docker, etc.).
-- **Uninstalling on Windows:** Back up data first, quit Recorder, and uninstall `Locket Recorder` or `Locket Server` from Windows Installed apps (removing the server keeps data, settings, and models).
+- **Uninstalling on Windows:** Back up data first, quit Locket Desktop, and uninstall `Locket Desktop` or `Locket Server` from Windows Installed apps (removing the server keeps data, settings, and models).

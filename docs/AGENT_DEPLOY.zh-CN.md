@@ -6,7 +6,7 @@
 
 本文提供**推荐的三阶段部署指引**，可根据目标环境和用户的明确要求灵活调整（若用户已提前说明偏好，如仅用 Docker 或跳过客户端，请直接按用户要求执行）：
 1. **第一阶段（全自动完成）：** 做前置检测、以非交互方式安装并启动 Locket 后端、执行机器可读验收。本阶段避免反复打断用户确认，也避免启动 GUI 录音客户端安装器。
-2. **第二阶段（询问用户）：** 在 macOS / Windows 上询问用户是否通过官方脚本安装可选的 **Locket Recorder** 桌面录音客户端；Linux、无桌面服务器和 Docker 环境直接跳过。
+2. **第二阶段（询问用户）：** 在 macOS / Windows 上询问用户是否通过官方脚本安装可选的 **Locket Desktop** 桌面客户端；Linux、无桌面服务器和 Docker 环境直接跳过。
 3. **第三阶段（询问用户）：** 询问用户希望**自行在网页控制台配置**，还是**由 Agent 交互式引导配置**。
 
 > [!IMPORTANT]
@@ -158,10 +158,10 @@ docker compose exec locket locket doctor --json
 
 ---
 
-## 第二阶段：询问是否安装桌面录音客户端（脚本安装）
+## 第二阶段：询问是否安装桌面客户端（脚本安装）
 
-- **在 macOS / Windows 上：** 明确询问用户是否需要安装可选的 **Locket Recorder** 桌面录音客户端（托盘/菜单栏常驻、断网缓存、自动补传；若仅用 MCP 跨 Agent 记忆可跳过）。
-- **在 Linux、无桌面服务器或 Docker 上：** 说明 Locket Recorder 仅面向 macOS 与 Windows，直接跳过并进入第三阶段。
+- **在 macOS / Windows 上：** 明确询问用户是否需要安装可选的 **Locket Desktop** 桌面客户端（本地服务安装、语音感知、断网补传和升级管理；若仅用 MCP 跨 Agent 记忆可跳过）。
+- **在 Linux、无桌面服务器或 Docker 上：** 说明 Locket Desktop 仅面向 macOS 与 Windows，直接跳过并进入第三阶段。
 
 若用户同意安装，使用官方安装脚本执行（可避免直接双击未签名桌面包被 Gatekeeper / SmartScreen 拦截，且自动校验 SHA-256）：
 
@@ -183,7 +183,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf
 - `LOCKET_NO_START=1`：安装后不自动启动客户端
 - `LOCKET_FULL_INSTALL=1`：跳过 `app.asar` 增量更新，直接安装完整包
 
-安装完成后提示用户：Locket Recorder 会自动检测本机 `127.0.0.1:8765` 后端；如需连接远程后端，在控制台 **「功能设置 → 终端接入管理 → 添加设备」** 生成一次性授权链接配对。
+安装完成后提示用户：Locket Desktop 会自动检测本机 `127.0.0.1:8765` 后端；如需连接远程后端，在控制台 **「功能设置 → 终端接入管理 → 添加设备」** 生成一次性授权链接配对。
 
 ---
 
@@ -286,4 +286,4 @@ powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf
 - **`locket: command not found`：** 改用 `~/.local/bin/locket`（Windows：`%USERPROFILE%\.local\bin\locket.cmd`），或在 `~/Locket/server` 目录运行 `uv run --no-sync locket`。
 - **GitHub 下载超时：** 设置 `LOCKET_MIRROR=https://ghfast.top`（或其他可信 HTTPS 镜像前缀）后重跑脚本。
 - **无头环境不支持 `service install`：** 使用 `locket serve --no-browser --log-file ...` 配合 systemd 系统服务、tmux 或 Docker 托管。
-- **Windows 卸载：** 先备份数据并退出客户端，在「已安装的应用」分别卸载 `Locket Recorder` 或 `Locket Server`（卸载后端保留数据、配置与模型）。
+- **Windows 卸载：** 先备份数据并退出客户端，在「已安装的应用」分别卸载 `Locket Desktop` 或 `Locket Server`（卸载后端保留数据、配置与模型）。

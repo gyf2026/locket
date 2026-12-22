@@ -1,12 +1,12 @@
 #!/bin/sh
-# Locket Recorder installer for macOS. Run again to upgrade; saved connection and queued audio are kept.
+# Locket Desktop installer for macOS. Run again to upgrade; saved connection and queued audio are kept.
 #
 #   curl -LsSf https://raw.githubusercontent.com/gyf2026/locket-memory/main/install-recorder.sh | sh
 #
 # Environment variables:
 #   LOCKET_MIRROR    optional GitHub download mirror prefix (e.g. https://gh-proxy.org)
 #   LOCKET_VERSION   release tag to install (default latest)
-#   LOCKET_NO_START  set to 1 to skip launching Locket Recorder at the end
+#   LOCKET_NO_START  set to 1 to skip launching Locket Desktop at the end
 #   LOCKET_FULL_INSTALL  set to 1 to skip the incremental update and install the full app
 set -eu
 
@@ -220,7 +220,7 @@ verify_sha() {
 
 quit_running_app() {
   if pgrep -x "Locket Recorder" >/dev/null 2>&1; then
-    say "正在关闭运行中的 Locket Recorder 以便更新…" "Stopping running Locket Recorder to update..."
+    say "正在关闭运行中的 Locket Desktop 以便更新…" "Stopping running Locket Desktop to update..."
     osascript -e 'tell application "Locket Recorder" to quit' >/dev/null 2>&1 || true
     _i=0
     while pgrep -x "Locket Recorder" >/dev/null 2>&1 && [ "$_i" -lt 12 ]; do

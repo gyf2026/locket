@@ -202,7 +202,7 @@ function updateTrayMenu() {
       },
     ]);
     tray.setContextMenu(menu);
-    tray.setToolTip(translateRecorder("Locket 录音客户端", trayLanguage));
+    tray.setToolTip(translateRecorder("Locket Desktop", trayLanguage));
   } catch {
     // Ignore tray update errors on unsupported desktop environments.
   }
@@ -212,7 +212,7 @@ function createTray() {
   try {
     const icon = nativeImage.createFromPath(ICON).resize({ width: process.platform === "darwin" ? 18 : 24 });
     tray = new Tray(icon);
-    tray.setToolTip(translateRecorder("Locket 录音客户端", trayLanguage));
+    tray.setToolTip(translateRecorder("Locket Desktop", trayLanguage));
     if (process.platform !== "darwin") {
       tray.on("click", () => {
         if (!window || window.isDestroyed()) return;
@@ -614,7 +614,7 @@ function registerIpc() {
       type: "info", defaultId: 0, cancelId: 0,
       buttons: [t("取消"), t(portable ? "打开程序目录" : "打开已安装的应用")],
       message: t(portable ? "便携版请退出客户端后删除解压目录。请先确认录音已上传。"
-        : "请先确认录音已上传并退出客户端，再在已安装的应用中卸载 Locket Recorder。本机后端单独卸载。"),
+        : "请先确认录音已上传并退出客户端，再在已安装的应用中卸载 Locket Desktop。本机后端单独卸载。"),
     });
     if (response !== 1) return;
     if (portable) shell.showItemInFolder(process.execPath);
@@ -868,7 +868,7 @@ async function initialize() {
   window = new BrowserWindow({
     show: !taskbarIcon,
     width: 580, height: 560, minWidth: 470, minHeight: 430,
-    title: "Locket 录音客户端", icon: taskbarIcon || ICON,
+    title: "Locket Desktop", icon: taskbarIcon || ICON,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,

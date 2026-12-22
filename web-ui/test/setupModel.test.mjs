@@ -185,3 +185,30 @@ test("an ask-only model does not complete organizer setup", () => {
   status.model_configured.summary = true;
   assert.equal(ready(), true);
 });
+
+test("shared tasks require successful creation and listing on an active credential, no model", async () => {
+  const { taskEvidence } = await import("../src/lib/setupModel.ts");
+  const input = { goal: "tasks", status: baseStatus(), features: null, overview: baseOverview() };
+  assert.equal(taskEvidence(false, ["create_todo", "list_todos"]), false);
+  assert.equal(taskEvidence(true, ["list_todos"]), false);
+  assert.equal(taskEvidence(true, ["create_todo", "list_todos"]), true);
+  for (const check of ["missing", "pending", "error", "idle", "verified"]) {
+    const steps = buildSetupSteps({ ...input, check });
+    assert.deepEqual(steps.map(s => s.id), ["agent", "test"]);
+    assert.equal(summarizeSetup(steps).ready, check === "verified");
+  }
+});
+
+test("goal-specific model and source checks cannot substitute an unrelated agent or device", () => {
+  const status = baseStatus({ model_configured: { ask: true, organize: false, summary: false } });
+  const steps = goal => buildSetupSteps({ goal, status, features: null, overview: baseOverview({ agents: { configured: 1, syncs_24h: 2 } }) });
+  assert.equal(steps("ask")[0].done, true);
+  assert.equal(steps("project")[1].done, false);
+  assert.equal(steps("speech").some(s => s.id === "llm"), false);
+  assert.equal(steps("meeting").find(s => s.id === "llm").done, false);
+  assert.equal(steps("speech").find(s => s.id === "voice").done, false);
+  status.privacy.asr.mode = "local";
+  assert.equal(steps("speech")[0].done, false);
+  status.privacy.speaker.mode = "local";
+  assert.equal(steps("speech")[0].done, true);
+});

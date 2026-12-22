@@ -1,12 +1,12 @@
 $ErrorActionPreference = 'Stop'
 
 $installer = Join-Path $PSScriptRoot '..\dist\recorder-locket-windows-x64-setup.exe'
-$destination = Join-Path $env:RUNNER_TEMP 'Locket Recorder Installer Test'
+$destination = Join-Path $env:RUNNER_TEMP 'Locket Desktop Installer Test'
 $binary = Join-Path $destination 'Locket Recorder.exe'
 $uninstaller = Join-Path $destination 'unins000.exe'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LocketRecorder_is1'
-$desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Locket Recorder.lnk'
-$startLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Locket Recorder.lnk'
+$desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Locket Desktop.lnk'
+$startLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Locket Desktop.lnk'
 
 $setupArgs = "/LANG=chinese /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR=`"$destination`""
 $setup = Start-Process -FilePath $installer -ArgumentList $setupArgs -Wait -PassThru
@@ -16,7 +16,7 @@ foreach ($file in @($binary, $uninstaller, (Join-Path $destination 'resources\ap
 }
 if (!(Test-Path -LiteralPath $uninstallKey)) { throw 'Missing uninstall registry entry' }
 $entry = Get-ItemProperty -LiteralPath $uninstallKey
-if ($entry.DisplayName -ne 'Locket Recorder' -or $entry.UninstallString -notlike "*$uninstaller*") {
+if ($entry.DisplayName -ne 'Locket Desktop' -or $entry.UninstallString -notlike "*$uninstaller*") {
     throw "Unexpected uninstall registration: $($entry.DisplayName) / $($entry.UninstallString)"
 }
 Write-Output 'Installed application and registered the uninstaller.'

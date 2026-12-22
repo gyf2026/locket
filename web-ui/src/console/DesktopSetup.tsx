@@ -357,7 +357,7 @@ export function DesktopSetup({ sourceNames, platform: fixedPlatform, access, onC
                       </Banner>
                       <CopyBox key={pairingUrl} label={t("一次性授权链接")} text={pairingUrl} />
                       <p className="m-0 text-xs text-[var(--text-muted)]">
-                        {t("打开目标电脑上的 Locket 录音客户端，粘贴此授权链接并点击「配对并连接」。链接 10 分钟内有效，使用一次后立即失效。")}
+                        {t("打开目标电脑上的 Locket Desktop，粘贴此授权链接并点击「配对并连接」。链接 10 分钟内有效，使用一次后立即失效。")}
                       </p>
                     </div>
                   )}

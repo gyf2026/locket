@@ -5,18 +5,19 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'">
   <link rel="stylesheet" href="./style.css">
-  <title>Locket 录音客户端</title>
+  <title>Locket Desktop</title>
 </head>
 <body>
   <main>
     <header>
-      <h1 data-i18n>Locket 录音客户端</h1>
+      <h1 data-i18n>Locket Desktop</h1>
       <div class="actions">
         <button id="reauth" type="button" data-i18n hidden>重新授权</button>
         <button id="minimize" type="button" data-i18n>最小化</button>
         <button id="language" type="button">English</button>
       </div>
     </header>
+    <p class="muted" data-i18n>本地服务安装、语音感知与升级管理。只用 AI 记忆，无需开麦。</p>
     <section aria-labelledby="connection-heading">
       <h2 id="connection-heading" data-i18n>后端连接</h2>
       <div id="connected-panel" hidden>
@@ -34,6 +35,10 @@
           <button id="start-local" type="button" data-i18n hidden>启动本地后端</button>
           <button id="stop-local" type="button" data-i18n hidden>关闭本地后端</button>
           <button id="install-local" type="button" class="primary" data-i18n hidden>在本地安装后端</button>
+        </div>
+        <div id="local-recovery" hidden>
+          <p class="muted" data-i18n>下载失败请检查网络和磁盘空间。端口被占用时，请先核对已有服务。重新检测不会重装或清除数据。</p>
+          <button id="local-recheck" type="button" data-i18n>重新检测本地服务</button>
         </div>
         <p id="local-progress" class="muted" hidden></p>
         <div id="local-protected-hint" class="install-confirm" hidden>
