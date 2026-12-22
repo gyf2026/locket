@@ -1212,6 +1212,32 @@ def admin_router(admin: AdminService, store: Store, service: MemoryService) -> A
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    @router.get("/api/admin/oauth/clients", include_in_schema=False)
+    async def oauth_clients_list(request: Request) -> Response:
+        response = await _call(request, store, lambda p, _: admin.list_oauth_clients(p), False)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @router.post("/api/admin/oauth/clients", include_in_schema=False)
+    async def oauth_clients_create(request: Request) -> Response:
+        response = await _call(
+            request, store,
+            lambda p, b: admin.create_oauth_client(p, _str(b, "name") or "", _list(b, "redirect_uris") or []),
+            True,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @router.post("/api/admin/oauth/clients/delete", include_in_schema=False)
+    async def oauth_clients_delete(request: Request) -> Response:
+        response = await _call(
+            request, store,
+            lambda p, b: admin.delete_oauth_client(p, _str(b, "client_id") or ""),
+            True,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @router.post("/api/admin/desktop/config", include_in_schema=False)
     async def desktop_config(request: Request) -> Response:
         response = await _call(

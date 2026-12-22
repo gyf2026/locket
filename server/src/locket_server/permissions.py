@@ -130,6 +130,7 @@ BOUNDED_EXCLUSIONS = frozenset({"search_transcript", "list_project_history", "li
                                  "get_conversation", "merge_projects", "rename_project"})
 ADMIN_ONLY_TOOLS = ADMIN_MEMORY_TOOLS | frozenset(ADMIN_MANAGEMENT_TOOLS) | frozenset({"rotate_connection",
                               "get_admin_log", "list_connections", "revoke_connection",
+                              "list_oauth_clients", "create_oauth_client", "delete_oauth_client",
                               "set_network", "set_asr", "use_llm", "list_llm_models", "set_mic",
                               "forget_voiceprint"})
 
@@ -179,7 +180,8 @@ def allowed_mcp_tools(p: PrincipalLike, *, schedule_cleanup: bool = False) -> li
             "set_network", "set_asr", "use_llm", "list_llm_models",
             "list_devices", "remove_device", "forget_voiceprint",
             "get_connection_options", "create_connection", "list_agent_grants", "update_connection",
-            "list_connections", "rotate_connection", "revoke_connection", "get_admin_log",
+            "list_connections", "rotate_connection", "revoke_connection",
+            "list_oauth_clients", "create_oauth_client", "delete_oauth_client", "get_admin_log",
         ])
         if any(f"{k}:read" in eff for k in ("work", "memory", "profile", "transcript")):
             tools.append("search_memories")

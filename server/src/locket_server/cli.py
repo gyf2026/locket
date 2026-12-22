@@ -727,6 +727,53 @@ def cmd_connect(args: argparse.Namespace, cfg: Config) -> int:
         store.close()
 
 
+def cmd_oauth(args: argparse.Namespace, cfg: Config) -> int:
+    """以本人身份管理 OAuth MCP 客户端。Docker 里:docker compose exec locket locket oauth ..."""
+    from .admin import OWNER, AdminService, ConfigOnlyRuntime
+    from .service import InvalidInput, PermissionDenied
+    from .store import Store
+
+    store = Store(cfg.db_path, cfg.audio_dir)
+    admin = AdminService(store, ConfigOnlyRuntime(cfg))
+    try:
+        cmd = args.oauth_command
+        if cmd == "list":
+            res = admin.list_oauth_clients(OWNER)
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            elif not res["items"]:
+                print("暂无已登记的 OAuth MCP 客户端。")
+            else:
+                for item in res["items"]:
+                    uris = ", ".join(item["redirect_uris"])
+                    print(
+                        f"{item['client_id']}  {item['client_name']}  [{item['source']}]"
+                        f"  active={item['active_tokens']}  redirects={uris}"
+                    )
+            return 0
+        if cmd == "add":
+            res = admin.create_oauth_client(OWNER, args.name, list(args.redirect_uri))
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(f"已创建 OAuth 客户端 {res['client_name']} (密钥仅显示这一次,请妥善保存):")
+                print(f"  client_id:     {res['client_id']}")
+                print(f"  client_secret: {res['client_secret']}")
+                print(f"  redirect_uris: {', '.join(res['redirect_uris'])}")
+            return 0
+        res = admin.delete_oauth_client(OWNER, args.client_id)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"已删除 OAuth 客户端 {args.client_id} 并吊销其令牌。")
+        return 0
+    except (InvalidInput, PermissionDenied) as err:
+        print(f"错误: {err}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+
+
 def _print_connections(items: list[dict]) -> None:  # type: ignore[type-arg]
     for c in items:
         state = "已吊销" if c["revoked"] else "有效"
@@ -1050,6 +1097,18 @@ def build_parser() -> argparse.ArgumentParser:
         cp.add_argument("--json", action="store_true", help="以 JSON 输出(给脚本或 Agent 用)")
     for cp in connect.choices.values():
         cp.set_defaults(func=cmd_connect)
+
+    oauth = sub.add_parser("oauth", help="管理远程 OAuth MCP 客户端（如 Gemini / Claude 网页版）").add_subparsers(
+        dest="oauth_command", required=True)  # fmt: skip
+    oadd = oauth.add_parser("add", help="手动创建 OAuth 客户端凭据")
+    oadd.add_argument("name", help="客户端名称，如 Gemini")
+    oadd.add_argument("--redirect-uri", action="append", required=True, help="回调 URI，可重复指定")
+    odel = oauth.add_parser("delete", help="删除 OAuth 客户端并吊销其令牌")
+    odel.add_argument("client_id")
+    oauth.add_parser("list", help="列出已登记的 OAuth 客户端")
+    for op in oauth.choices.values():
+        op.add_argument("--json", action="store_true", help="以 JSON 输出(给脚本或 Agent 用)")
+        op.set_defaults(func=cmd_oauth)
 
     service = sub.add_parser("service", help="开机自动运行:install、uninstall、start、stop、status")
     service.add_argument("action", choices=["install", "uninstall", "start", "stop", "status"])

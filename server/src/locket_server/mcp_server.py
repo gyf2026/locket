@@ -932,6 +932,18 @@ def _admin_tools(
     def revoke_connection(ctx: Context, name: str) -> dict[str, Any]:
         return run(ctx, "revoke_connection", lambda p: admin.revoke_connection(p, name))
 
+    @mcp.tool(description="列出已登记的 OAuth MCP 客户端（本人看全部，非 owner 管理 Agent 仅看自己创建的）。不含密钥。需要 admin（非项目受限）。")
+    def list_oauth_clients(ctx: Context) -> dict[str, Any]:
+        return run(ctx, "list_oauth_clients", admin.list_oauth_clients)
+
+    @mcp.tool(description="为仅支持标准 OAuth 的远程 MCP 客户端（如 Gemini / Claude 网页版）创建手动预注册凭据，返回 client_id 和仅显示一次的 client_secret。需要 admin（非项目受限）。")
+    def create_oauth_client(ctx: Context, name: str, redirect_uris: list[str]) -> dict[str, Any]:
+        return run(ctx, "create_oauth_client", lambda p: admin.create_oauth_client(p, name, redirect_uris))
+
+    @mcp.tool(description="删除一个 OAuth MCP 客户端并立即吊销其已签发的 OAuth 令牌（非 owner 只能删自己创建的）。先向用户确认。需要 admin（非项目受限）。")
+    def delete_oauth_client(ctx: Context, client_id: str) -> dict[str, Any]:
+        return run(ctx, "delete_oauth_client", lambda p: admin.delete_oauth_client(p, client_id))
+
     @mcp.tool(description="读取最近的管理操作记录:谁在什么时间改了什么。需要 admin。")
     def get_admin_log(ctx: Context, limit: int = 20) -> dict[str, Any]:
         return run_wrapped(ctx, "get_admin_log", "log", lambda p: admin.admin_log(p, limit))
@@ -941,35 +953,75 @@ def _admin_tools(
 
 
 class BearerGuard:
-    """在进入 MCP 之前拒绝没有有效令牌的请求。"""
+    """在进入 MCP 之前拒绝没有有效令牌的请求,并返回 RFC 9728 resource_metadata 挑战。"""
 
-    def __init__(self, app: ASGIApp, verify: Verify) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        verify: Verify,
+        *,
+        fallback_public_url: Callable[[], str] | None = None,
+        verify_with_resource: Callable[[str, str], Principal | None] | None = None,
+    ) -> None:
         self.app = app
         self.verify = verify
+        self.fallback_public_url = fallback_public_url
+        self.verify_with_resource = verify_with_resource
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
+            from .oauth_mcp import request_origin_from_scope, resource_metadata_url
+
             headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+            fallback = (self.fallback_public_url() if self.fallback_public_url else "") or ""
+            origin = request_origin_from_scope(scope, fallback_public_url=fallback)
+            meta_url = resource_metadata_url(origin)
             token = bearer_token(headers.get("authorization"))
-            if not token or self.verify(token) is None:
-                await _json_response(send, 401, {"error": "需要有效的 Bearer 令牌"})
+            if not token:
+                await _json_response(
+                    send, 401, {"error": "需要有效的 Bearer 令牌"},
+                    www_authenticate=f'Bearer resource_metadata="{meta_url}"',
+                )
+                return
+            principal = (
+                self.verify_with_resource(token, f"{origin}/mcp")
+                if self.verify_with_resource is not None
+                else self.verify(token)
+            )
+            if principal is None:
+                await _json_response(
+                    send, 401, {"error": "需要有效的 Bearer 令牌"},
+                    www_authenticate=f'Bearer error="invalid_token", resource_metadata="{meta_url}"',
+                )
                 return
         await self.app(scope, receive, send)
 
 
-async def _json_response(send: Send, status: int, body: dict[str, Any]) -> None:
+async def _json_response(
+    send: Send, status: int, body: dict[str, Any], *, www_authenticate: str = "Bearer",
+) -> None:
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     await send(
         {
             "type": "http.response.start",
             "status": status,
-            "headers": [(b"content-type", b"application/json; charset=utf-8"), (b"www-authenticate", b"Bearer")],
+            "headers": [
+                (b"content-type", b"application/json; charset=utf-8"),
+                (b"www-authenticate", www_authenticate.encode("latin-1")),
+            ],
         }
     )
     await send({"type": "http.response.body", "body": data})
 
 
-def http_routes(mcp: MCPServer, verify: Verify, host: str) -> tuple[list[Route], AbstractAsyncContextManager[None]]:
+def http_routes(
+    mcp: MCPServer,
+    verify: Verify,
+    host: str,
+    *,
+    fallback_public_url: Callable[[], str] | None = None,
+    verify_with_resource: Callable[[str, str], Principal | None] | None = None,
+) -> tuple[list[Route], AbstractAsyncContextManager[None]]:
     """返回挂到主应用上的 /mcp 路由,以及需要放进主应用生命周期的 session manager。
 
     关闭 SDK 按 Host 头的 DNS 重绑定检查:服务只监听本机时它只接受 localhost,经 Tailscale、局域网和公网隧道
@@ -978,7 +1030,16 @@ def http_routes(mcp: MCPServer, verify: Verify, host: str) -> tuple[list[Route],
     security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     sub = mcp.streamable_http_app(streamable_http_path="/mcp", transport_security=security, host=host)
     routes = [
-        Route(r.path, endpoint=BearerGuard(r.endpoint, verify), methods=r.methods)  # type: ignore[attr-defined]
+        Route(
+            r.path,
+            endpoint=BearerGuard(
+                r.endpoint,
+                verify,
+                fallback_public_url=fallback_public_url,
+                verify_with_resource=verify_with_resource,
+            ),
+            methods=r.methods,  # type: ignore[attr-defined]
+        )
         for r in sub.routes
         if isinstance(r, Route)
     ]

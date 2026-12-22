@@ -219,7 +219,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/gyf
    | 快速设置、场景与推荐模型 | `GET /api/admin/features`、`POST /api/admin/features`、`POST /api/admin/features/prepare`（或 `locket features --install`） |
    | 大模型、备用模型、任务路由与规则 | `POST /api/admin/llm`、`/llm/test`、`/routes`、`/routes/test`、`/summarize_rules`、`/context_rules`、`/memory_rules`、`/update/rules` |
    | 语音转写与语义检索 | `POST /api/admin/asr/local`、`/asr/cloud`、`/asr/mirror`、`/audio_model/download`、`/search_settings`、`/search_settings/download`、`/features/search-model` |
-   | 本机客户端检测与一键 MCP 接入 | `GET /api/admin/connections/detect_local`、`POST /api/admin/connections`、`/connections/apply_local`（`install_skill` 默认 `true`）、`/agents/access`、`/agents/global_instructions`（或 `locket connect add ... --json`） |
+   | 本机客户端检测与一键 MCP 接入 | `GET /api/admin/connections/detect_local`、`POST /api/admin/connections`、`/connections/apply_local`（`install_skill` 默认 `true`）、`/agents/access`、`/agents/global_instructions`、`GET/POST /api/admin/oauth/clients`、`POST /api/admin/oauth/clients/delete`（或 `locket connect add ... --json`、`locket oauth add/list/delete --json`） |
    | 收音、设备配对、ESP32 缓存与播报 | `GET /api/admin/audio/devices`、`POST /api/admin/mic`、`/devices/esp32_cache`、`/devices/setup`、`/desktop/pair`、`/phone`、`/recorders/pair`、`/narrate` |
    | 网络与公网访问 | `GET /api/admin/access`、`POST /api/admin/access/lan`、`/access/tailscale`、`/access/docker_lan_url`、`/access/public_url`、`/access/enable_protection`、`/access/require_token` |
    | 资料目录与系统维护 | `POST /api/admin/inputs`、`/inputs/{id}/scan`、`/inputs/{id}/grant`（或 `locket inputs ...`）；`POST /api/admin/general`、`/autostart`、`/session/set-password`、`/update/check`、`/update/apply`、`/backups/create`、`/archive/export`、`/restart` |

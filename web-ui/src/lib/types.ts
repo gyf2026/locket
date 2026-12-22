@@ -1532,3 +1532,27 @@ export interface GeneralUpdateResponse {
   effective: SettingsResponse["general"] | null;
   mode: "serve" | "config_only" | string;
 }
+
+export interface OAuthClientItem {
+  client_id: string;
+  client_name: string;
+  redirect_uris: string[];
+  grant_types: string[];
+  response_types: string[];
+  token_endpoint_auth_method: string;
+  scope: string;
+  source: "manual" | "dynamic";
+  created_by?: string;
+  created_at: string;
+  active_tokens: number;
+  token_names: string[];
+}
+
+export interface OAuthClientCreateResponse {
+  client_id: string;
+  client_secret: string;
+  client_name: string;
+  redirect_uris: string[];
+  created_by?: string;
+  created_at: string;
+}

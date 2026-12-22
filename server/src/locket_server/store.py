@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import base64
 import hashlib
 import json
 import re
@@ -22,6 +23,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse, urlunparse
 
 from . import agent_access, health, db_crypto, foundation_schema, input_dimensions as dims
 from .connect import CLIENTS
@@ -56,7 +58,7 @@ GENERIC_DIR_BASENAMES = frozenset({
     "projects", "desktop", "documents", "home", "tmp", "temp", "repos",
 })
 
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 38
 BUILTIN_NAMES = frozenset({
     "owner", "voice", "web", "locket", "mic", "服务端麦克风", "server microphone",
     "recorder-local-macos", "recorder-local-windows", "recorder-local-desktop",
@@ -123,6 +125,55 @@ CREATE TABLE IF NOT EXISTS project_topic_rewrites (
     added_target INTEGER NOT NULL,
     PRIMARY KEY(merge_id, memory_id)
 );
+"""
+
+OAUTH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS oauth_clients (
+    client_id TEXT PRIMARY KEY,
+    client_secret_hash TEXT NOT NULL DEFAULT '',
+    client_name TEXT NOT NULL DEFAULT '',
+    redirect_uris TEXT NOT NULL,
+    grant_types TEXT NOT NULL DEFAULT '["authorization_code","refresh_token"]',
+    response_types TEXT NOT NULL DEFAULT '["code"]',
+    token_endpoint_auth_method TEXT NOT NULL DEFAULT 'client_secret_basic',
+    scope TEXT NOT NULL DEFAULT 'mcp',
+    source TEXT NOT NULL DEFAULT 'dynamic' CHECK (source IN ('dynamic', 'manual')),
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS oauth_auth_codes (
+    code_hash TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+    token_id INTEGER NOT NULL REFERENCES tokens(id) ON DELETE CASCADE,
+    redirect_uri TEXT NOT NULL,
+    code_challenge TEXT NOT NULL DEFAULT '',
+    code_challenge_method TEXT NOT NULL DEFAULT '',
+    scope TEXT NOT NULL DEFAULT 'mcp',
+    resource TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    used_at TEXT
+);
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+    id INTEGER PRIMARY KEY,
+    token_id INTEGER NOT NULL REFERENCES tokens(id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL DEFAULT '',
+    access_hash TEXT NOT NULL UNIQUE,
+    refresh_hash TEXT UNIQUE,
+    scope TEXT NOT NULL DEFAULT 'mcp',
+    resource TEXT NOT NULL DEFAULT '',
+    access_expires_at TEXT NOT NULL,
+    refresh_expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    replaced_at TEXT,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS oauth_codes_expires ON oauth_auth_codes(expires_at);
+CREATE INDEX IF NOT EXISTS oauth_tokens_token ON oauth_tokens(token_id, revoked_at);
+CREATE INDEX IF NOT EXISTS oauth_tokens_client ON oauth_tokens(client_id, revoked_at);
+CREATE INDEX IF NOT EXISTS oauth_tokens_code ON oauth_tokens(code_hash);
 """
 
 PERF_INDEXES_SQL = """
@@ -663,7 +714,7 @@ class Store:
         self._conn.executescript(
             "BEGIN IMMEDIATE;\n" + SCHEMA + CONTEXT_SCHEMA + agent_access.SCHEMA + health.SCHEMA
             + foundation_schema.SCHEMA + foundation_schema.INGEST_SCHEMA + foundation_schema.EVIDENCE_INSIGHT_SCHEMA
-            + PERF_INDEXES_SQL
+            + OAUTH_SCHEMA + PERF_INDEXES_SQL
             + f"\nPRAGMA user_version={SCHEMA_VERSION}; COMMIT;"
         )
         self._conn.execute(SESSION_TASKS)
@@ -775,6 +826,7 @@ class Store:
             28: _migrate_v28_to_v29, 29: _migrate_v29_to_v30, 30: self._migrate_journal_projects,
             31: self._migrate_review_policy, 32: self._migrate_agent_access, 33: foundation_schema.upgrade_34,
             34: foundation_schema.upgrade_35, 35: foundation_schema.upgrade_36, 36: foundation_schema.upgrade_37,
+            37: OAUTH_SCHEMA,
         }  # fmt: skip
         if version not in steps:
             raise RuntimeError(f"无法识别的数据库版本 {version}")
@@ -3653,16 +3705,33 @@ class Store:
     def verify_token(self, token: str) -> Principal | None:
         return agent_access.read_principal(self, _hash_token(token))
 
+    def verify_mcp_token(self, token: str, *, resource: str = "") -> Principal | None:
+        if token.startswith("lko_"):
+            return self.verify_oauth_access_token(token, resource=resource)
+        return self.verify_token(token)
+
     def token_client_type(self, name: str) -> str:
         rows = self._query("SELECT client FROM tokens WHERE name = ?", (name,))
         return str(rows[0]["client"]) if rows and rows[0]["client"] else ""
 
     def revoke_token(self, name: str) -> bool:
+        now = to_iso(utcnow())
         with self._tx() as c:
+            row = c.execute("SELECT id FROM tokens WHERE name = ? AND revoked_at IS NULL", (name,)).fetchone()
             cur = c.execute(
-                "UPDATE tokens SET revoked_at = ? WHERE name = ? AND revoked_at IS NULL", (to_iso(utcnow()), name)
+                "UPDATE tokens SET revoked_at = ? WHERE name = ? AND revoked_at IS NULL", (now, name)
             )
+            if row:
+                self._revoke_oauth_for_token_tx(c, int(row["id"]), now)
             return cur.rowcount > 0
+
+    @staticmethod
+    def _revoke_oauth_for_token_tx(c: sqlite3.Connection, token_id: int, now: str) -> None:
+        c.execute(
+            "UPDATE oauth_tokens SET revoked_at = ? WHERE token_id = ? AND revoked_at IS NULL",
+            (now, token_id),
+        )
+        c.execute("DELETE FROM oauth_auth_codes WHERE token_id = ? AND used_at IS NULL", (token_id,))
 
     # These fields identify an Agent or control ownership. Audit entries keep the name
     # used at the time of the action.
@@ -3902,14 +3971,476 @@ class Store:
     def rotate_token(self, name: str, *, replacement: str | None = None) -> str:
         """同名同权限换一个新令牌,旧令牌立即失效。返回新令牌明文。"""
         token = replacement or new_access_token()
+        now = to_iso(utcnow())
         with self._tx() as c:
+            row = c.execute("SELECT id FROM tokens WHERE name = ? AND revoked_at IS NULL", (name,)).fetchone()
             done = c.execute(
                 "UPDATE tokens SET hash = ?, secret = ?, created_at = ? WHERE name = ? AND revoked_at IS NULL",
-                (_hash_token(token), token, to_iso(utcnow()), name),
+                (_hash_token(token), token, now, name),
             ).rowcount
+            if done and row:
+                self._revoke_oauth_for_token_tx(c, int(row["id"]), now)
         if not done:
             raise ValueError(f"没有找到有效的令牌 {name}")
         return token
+
+    # ---- MCP OAuth 2.1 ----
+
+    def create_oauth_client(
+        self,
+        client_name: str,
+        redirect_uris: list[str],
+        *,
+        grant_types: list[str] | None = None,
+        response_types: list[str] | None = None,
+        token_endpoint_auth_method: str = "client_secret_basic",
+        scope: str = "mcp",
+        source: str = "dynamic",
+        created_by: str = "",
+    ) -> dict[str, Any]:
+        if source not in ("dynamic", "manual"):
+            raise ValueError("source 只能是 dynamic 或 manual")
+        grants = list(grant_types) if grant_types is not None else ["authorization_code", "refresh_token"]
+        responses = list(response_types) if response_types is not None else ["code"]
+        now = utcnow()
+        now_iso = to_iso(now)
+        client_id = "lkc_" + secrets.token_urlsafe(18)
+        client_secret: str | None = None
+        secret_hash = ""
+        if token_endpoint_auth_method != "none":
+            client_secret = "lks_" + secrets.token_urlsafe(32)
+            secret_hash = _hash_token(client_secret)
+        with self._tx() as c:
+            if source == "dynamic":
+                self._prune_unused_dynamic_clients_tx(c, now)
+            c.execute(
+                "INSERT INTO oauth_clients("
+                " client_id, client_secret_hash, client_name, redirect_uris, grant_types,"
+                " response_types, token_endpoint_auth_method, scope, source, created_by, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    client_id,
+                    secret_hash,
+                    client_name,
+                    json.dumps(redirect_uris, ensure_ascii=False),
+                    json.dumps(grants),
+                    json.dumps(responses),
+                    token_endpoint_auth_method,
+                    scope,
+                    source,
+                    created_by,
+                    now_iso,
+                ),
+            )
+        record: dict[str, Any] = {
+            "client_id": client_id,
+            "client_id_issued_at": int(now.timestamp()),
+            "client_name": client_name,
+            "redirect_uris": list(redirect_uris),
+            "grant_types": grants,
+            "response_types": responses,
+            "token_endpoint_auth_method": token_endpoint_auth_method,
+            "scope": scope,
+            "source": source,
+            "created_by": created_by,
+            "created_at": now_iso,
+        }
+        if client_secret is not None:
+            record["client_secret"] = client_secret
+            record["client_secret_expires_at"] = 0
+        return record
+
+    @staticmethod
+    def _prune_unused_dynamic_clients_tx(c: sqlite3.Connection, now: datetime, *, max_unused: int = 200) -> None:
+        cutoff = to_iso(now - timedelta(days=7))
+        c.execute(
+            "DELETE FROM oauth_clients WHERE source = 'dynamic' AND created_at < ?"
+            " AND NOT EXISTS (SELECT 1 FROM oauth_tokens WHERE client_id = oauth_clients.client_id AND revoked_at IS NULL)"
+            " AND NOT EXISTS (SELECT 1 FROM oauth_auth_codes WHERE client_id = oauth_clients.client_id AND used_at IS NULL)",
+            (cutoff,),
+        )
+        unused = c.execute(
+            "SELECT client_id FROM oauth_clients WHERE source = 'dynamic'"
+            " AND NOT EXISTS (SELECT 1 FROM oauth_tokens WHERE client_id = oauth_clients.client_id AND revoked_at IS NULL)"
+            " AND NOT EXISTS (SELECT 1 FROM oauth_auth_codes WHERE client_id = oauth_clients.client_id AND used_at IS NULL)"
+            " ORDER BY created_at DESC"
+        ).fetchall()
+        if len(unused) >= max_unused:
+            # Keep at most max_unused - 1 before inserting the new client.
+            stale_ids = [(r["client_id"],) for r in unused[max_unused - 1 :]]
+            c.executemany("DELETE FROM oauth_clients WHERE client_id = ?", stale_ids)
+
+    def get_oauth_client(self, client_id: str) -> dict[str, Any] | None:
+        if not client_id:
+            return None
+        rows = self._query(
+            "SELECT client_id, client_secret_hash, client_name, redirect_uris, grant_types,"
+            " response_types, token_endpoint_auth_method, scope, source, created_by, created_at"
+            " FROM oauth_clients WHERE client_id = ? AND revoked_at IS NULL",
+            (client_id,),
+        )
+        if not rows:
+            return None
+        r = rows[0]
+        return {
+            "client_id": r["client_id"],
+            "client_secret_hash": r["client_secret_hash"],
+            "client_name": r["client_name"],
+            "redirect_uris": json.loads(r["redirect_uris"]),
+            "grant_types": json.loads(r["grant_types"]),
+            "response_types": json.loads(r["response_types"]),
+            "token_endpoint_auth_method": r["token_endpoint_auth_method"],
+            "scope": r["scope"],
+            "source": r["source"],
+            "created_by": r["created_by"],
+            "created_at": r["created_at"],
+        }
+
+    def list_oauth_clients(self, *, created_by: str | None = None) -> list[dict[str, Any]]:
+        now_iso = to_iso(utcnow())
+        if created_by is None:
+            rows = self._query(
+                "SELECT c.client_id, c.client_name, c.redirect_uris, c.grant_types, c.response_types,"
+                " c.token_endpoint_auth_method, c.scope, c.source, c.created_by, c.created_at,"
+                " COUNT(DISTINCT CASE WHEN ot.revoked_at IS NULL AND ot.refresh_expires_at > ? THEN ot.id END) AS active_tokens"
+                " FROM oauth_clients c"
+                " LEFT JOIN oauth_tokens ot ON ot.client_id = c.client_id"
+                " WHERE c.revoked_at IS NULL"
+                " GROUP BY c.client_id"
+                " HAVING c.source = 'manual' OR active_tokens > 0"
+                " ORDER BY c.source DESC, c.created_at DESC",
+                (now_iso,),
+            )
+        else:
+            rows = self._query(
+                "SELECT c.client_id, c.client_name, c.redirect_uris, c.grant_types, c.response_types,"
+                " c.token_endpoint_auth_method, c.scope, c.source, c.created_by, c.created_at,"
+                " COUNT(DISTINCT CASE WHEN ot.revoked_at IS NULL AND ot.refresh_expires_at > ? THEN ot.id END) AS active_tokens"
+                " FROM oauth_clients c"
+                " LEFT JOIN oauth_tokens ot ON ot.client_id = c.client_id"
+                " WHERE c.revoked_at IS NULL AND c.created_by = ?"
+                " GROUP BY c.client_id"
+                " ORDER BY c.source DESC, c.created_at DESC",
+                (now_iso, created_by),
+            )
+        items: list[dict[str, Any]] = []
+        for r in rows:
+            name_rows = self._query(
+                "SELECT DISTINCT t.name, COALESCE(NULLIF(t.display_name, ''), t.name) AS label"
+                " FROM oauth_tokens ot JOIN tokens t ON t.id = ot.token_id"
+                " WHERE ot.client_id = ? AND ot.revoked_at IS NULL AND ot.refresh_expires_at > ?"
+                " AND t.revoked_at IS NULL ORDER BY t.name",
+                (r["client_id"], now_iso),
+            )
+            items.append({
+                "client_id": r["client_id"],
+                "client_name": r["client_name"],
+                "redirect_uris": json.loads(r["redirect_uris"]),
+                "grant_types": json.loads(r["grant_types"]),
+                "response_types": json.loads(r["response_types"]),
+                "token_endpoint_auth_method": r["token_endpoint_auth_method"],
+                "scope": r["scope"],
+                "source": r["source"],
+                "created_by": r["created_by"],
+                "created_at": r["created_at"],
+                "active_tokens": int(r["active_tokens"]),
+                "token_names": [nr["name"] for nr in name_rows],
+            })
+        return items
+
+    def delete_oauth_client(self, client_id: str) -> bool:
+        with self._tx() as c:
+            cur = c.execute("DELETE FROM oauth_clients WHERE client_id = ?", (client_id,))
+            return cur.rowcount > 0
+
+    def create_oauth_code(
+        self,
+        client_id: str,
+        token_id: int,
+        redirect_uri: str,
+        *,
+        code_challenge: str = "",
+        code_challenge_method: str = "",
+        scope: str = "mcp",
+        resource: str = "",
+        ttl_s: int = 300,
+    ) -> str:
+        code = "lkcode_" + secrets.token_urlsafe(32)
+        now = utcnow()
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO oauth_auth_codes("
+                " code_hash, client_id, token_id, redirect_uri, code_challenge,"
+                " code_challenge_method, scope, resource, expires_at, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    _hash_token(code),
+                    client_id,
+                    token_id,
+                    redirect_uri,
+                    code_challenge,
+                    code_challenge_method,
+                    scope,
+                    normalize_oauth_resource(resource),
+                    to_iso(now + timedelta(seconds=ttl_s)),
+                    to_iso(now),
+                ),
+            )
+        return code
+
+    def consume_oauth_code(
+        self,
+        code: str,
+        *,
+        client_id: str,
+        redirect_uri: str,
+        code_verifier: str = "",
+        resource: str = "",
+    ) -> dict[str, Any]:
+        if not code:
+            raise OAuthError("invalid_grant", "Authorization code is required")
+        code_hash = _hash_token(code)
+        now = utcnow()
+        now_iso = to_iso(now)
+        err: OAuthError | None = None
+        result: dict[str, Any] | None = None
+        with self._tx() as c:
+            row = c.execute(
+                "SELECT code_hash, client_id, token_id, redirect_uri, code_challenge,"
+                " code_challenge_method, scope, resource, expires_at, used_at"
+                " FROM oauth_auth_codes WHERE code_hash = ?",
+                (code_hash,),
+            ).fetchone()
+            if not row:
+                err = OAuthError("invalid_grant", "Invalid authorization code")
+            elif row["used_at"] is not None:
+                c.execute(
+                    "UPDATE oauth_tokens SET revoked_at = ? WHERE code_hash = ? AND revoked_at IS NULL",
+                    (now_iso, code_hash),
+                )
+                err = OAuthError("invalid_grant", "Authorization code has already been used")
+            elif row["client_id"] != client_id:
+                err = OAuthError("invalid_grant", "Authorization code was not issued to this client")
+            elif from_iso(row["expires_at"]) <= now:
+                err = OAuthError("invalid_grant", "Authorization code has expired")
+            elif row["redirect_uri"] != redirect_uri:
+                err = OAuthError("invalid_grant", "redirect_uri does not match authorization request")
+            else:
+                stored_challenge = row["code_challenge"] or ""
+                stored_method = row["code_challenge_method"] or ""
+                stored_resource = row["resource"] or ""
+                if stored_challenge and (
+                    stored_method != "S256" or not code_verifier or not _verify_pkce_s256(code_verifier, stored_challenge)
+                ):
+                    err = OAuthError("invalid_grant", "Invalid PKCE code_verifier")
+                elif stored_resource and resource and not oauth_resource_matches(stored_resource, resource):
+                    err = OAuthError("invalid_target", "Requested resource does not match authorized resource")
+                else:
+                    cur = c.execute(
+                        "UPDATE oauth_auth_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL",
+                        (now_iso, code_hash),
+                    )
+                    if cur.rowcount == 0:
+                        c.execute(
+                            "UPDATE oauth_tokens SET revoked_at = ? WHERE code_hash = ? AND revoked_at IS NULL",
+                            (now_iso, code_hash),
+                        )
+                        err = OAuthError("invalid_grant", "Authorization code has already been used")
+                    else:
+                        result = {
+                            "code_hash": code_hash,
+                            "client_id": row["client_id"],
+                            "token_id": int(row["token_id"]),
+                            "scope": row["scope"] or "mcp",
+                            "resource": stored_resource or normalize_oauth_resource(resource),
+                        }
+        if err is not None:
+            raise err
+        assert result is not None
+        principal = agent_access.read_principal_by_id(self, result["token_id"])
+        if principal is None:
+            raise OAuthError("invalid_grant", "Linked Locket connection is inactive or revoked")
+        return result
+
+    def issue_oauth_tokens(
+        self,
+        token_id: int,
+        client_id: str,
+        *,
+        scope: str = "mcp",
+        resource: str = "",
+        code_hash: str = "",
+        access_ttl_s: int = 3600,
+        refresh_ttl_s: int = 90 * 86400,
+    ) -> dict[str, Any]:
+        now = utcnow()
+        access_token = "lko_" + secrets.token_urlsafe(32)
+        refresh_token = "lkr_" + secrets.token_urlsafe(32)
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO oauth_tokens("
+                " token_id, client_id, code_hash, access_hash, refresh_hash, scope, resource,"
+                " access_expires_at, refresh_expires_at, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    token_id,
+                    client_id,
+                    code_hash,
+                    _hash_token(access_token),
+                    _hash_token(refresh_token),
+                    scope,
+                    normalize_oauth_resource(resource),
+                    to_iso(now + timedelta(seconds=access_ttl_s)),
+                    to_iso(now + timedelta(seconds=refresh_ttl_s)),
+                    to_iso(now),
+                ),
+            )
+        return {
+            "access_token": access_token,
+            "token_type": "Bearer",
+            "expires_in": access_ttl_s,
+            "refresh_token": refresh_token,
+            "scope": scope,
+        }
+
+    def refresh_oauth_tokens(
+        self,
+        refresh_token: str,
+        *,
+        client_id: str,
+        resource: str = "",
+        access_ttl_s: int = 3600,
+        refresh_ttl_s: int = 90 * 86400,
+        grace_s: int = 60,
+    ) -> dict[str, Any]:
+        if not refresh_token or not refresh_token.startswith("lkr_"):
+            raise OAuthError("invalid_grant", "Invalid refresh token")
+        refresh_hash = _hash_token(refresh_token)
+        now = utcnow()
+        now_iso = to_iso(now)
+        err: OAuthError | None = None
+        result: dict[str, Any] | None = None
+        with self._tx() as c:
+            row = c.execute(
+                "SELECT id, token_id, client_id, code_hash, scope, resource, refresh_expires_at, replaced_at, revoked_at"
+                " FROM oauth_tokens WHERE refresh_hash = ?",
+                (refresh_hash,),
+            ).fetchone()
+            if not row or row["revoked_at"] is not None:
+                err = OAuthError("invalid_grant", "Invalid or revoked refresh token")
+            elif row["client_id"] != client_id:
+                err = OAuthError("invalid_grant", "Refresh token was not issued to this client")
+            elif from_iso(row["refresh_expires_at"]) <= now:
+                err = OAuthError("invalid_grant", "Refresh token has expired")
+            elif row["replaced_at"] is not None and (now - from_iso(row["replaced_at"])).total_seconds() > grace_s:
+                c.execute(
+                    "UPDATE oauth_tokens SET revoked_at = ? WHERE client_id = ? AND token_id = ? AND revoked_at IS NULL",
+                    (now_iso, client_id, int(row["token_id"])),
+                )
+                err = OAuthError("invalid_grant", "Refresh token has already been rotated")
+            else:
+                stored_resource = row["resource"] or ""
+                if stored_resource and resource and not oauth_resource_matches(stored_resource, resource):
+                    err = OAuthError("invalid_target", "Requested resource does not match authorized resource")
+                else:
+                    principal = agent_access.read_principal_by_id(self, int(row["token_id"]))
+                    if principal is None:
+                        c.execute(
+                            "UPDATE oauth_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                            (now_iso, int(row["id"])),
+                        )
+                        err = OAuthError("invalid_grant", "Linked Locket connection is inactive or revoked")
+                    else:
+                        if row["replaced_at"] is None:
+                            c.execute("UPDATE oauth_tokens SET replaced_at = ? WHERE id = ?", (now_iso, int(row["id"])))
+                        access_token = "lko_" + secrets.token_urlsafe(32)
+                        new_refresh_token = "lkr_" + secrets.token_urlsafe(32)
+                        scope = row["scope"] or "mcp"
+                        out_resource = stored_resource or normalize_oauth_resource(resource)
+                        c.execute(
+                            "INSERT INTO oauth_tokens("
+                            " token_id, client_id, code_hash, access_hash, refresh_hash, scope, resource,"
+                            " access_expires_at, refresh_expires_at, created_at"
+                            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                int(row["token_id"]),
+                                client_id,
+                                row["code_hash"] or "",
+                                _hash_token(access_token),
+                                _hash_token(new_refresh_token),
+                                scope,
+                                out_resource,
+                                to_iso(now + timedelta(seconds=access_ttl_s)),
+                                to_iso(now + timedelta(seconds=refresh_ttl_s)),
+                                now_iso,
+                            ),
+                        )
+                        result = {
+                            "access_token": access_token,
+                            "token_type": "Bearer",
+                            "expires_in": access_ttl_s,
+                            "refresh_token": new_refresh_token,
+                            "scope": scope,
+                        }
+        if err is not None:
+            raise err
+        assert result is not None
+        return result
+
+    def revoke_oauth_token(self, token: str, *, client_id: str) -> bool:
+        if not token:
+            return False
+        digest = _hash_token(token)
+        now_iso = to_iso(utcnow())
+        with self._tx() as c:
+            row = c.execute(
+                "SELECT id, token_id, client_id, access_hash, refresh_hash FROM oauth_tokens"
+                " WHERE (access_hash = ? OR refresh_hash = ?) AND client_id = ? AND revoked_at IS NULL",
+                (digest, digest, client_id),
+            ).fetchone()
+            if not row:
+                return False
+            if row["refresh_hash"] == digest:
+                c.execute(
+                    "UPDATE oauth_tokens SET revoked_at = ? WHERE client_id = ? AND token_id = ? AND revoked_at IS NULL",
+                    (now_iso, client_id, int(row["token_id"])),
+                )
+            else:
+                c.execute("UPDATE oauth_tokens SET revoked_at = ? WHERE id = ?", (now_iso, int(row["id"])))
+            return True
+
+    def verify_oauth_access_token(self, token: str, *, resource: str = "") -> Principal | None:
+        if not token.startswith("lko_"):
+            return None
+        now = utcnow()
+        rows = self._query(
+            "SELECT ot.token_id, ot.resource, ot.access_expires_at"
+            " FROM oauth_tokens ot"
+            " JOIN oauth_clients oc ON oc.client_id = ot.client_id"
+            " WHERE ot.access_hash = ? AND ot.revoked_at IS NULL AND oc.revoked_at IS NULL",
+            (_hash_token(token),),
+        )
+        if not rows:
+            return None
+        r = rows[0]
+        if from_iso(r["access_expires_at"]) <= now:
+            return None
+        stored_resource = r["resource"] or ""
+        if stored_resource and resource and not oauth_resource_matches(stored_resource, resource):
+            return None
+        return agent_access.read_principal_by_id(self, int(r["token_id"]))
+
+    def prune_oauth(self) -> None:
+        now = utcnow()
+        code_cutoff = to_iso(now - timedelta(hours=1))
+        token_cutoff = to_iso(now - timedelta(days=7))
+        with self._tx() as c:
+            c.execute("DELETE FROM oauth_auth_codes WHERE expires_at < ?", (code_cutoff,))
+            c.execute(
+                "DELETE FROM oauth_tokens WHERE refresh_expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)",
+                (token_cutoff, token_cutoff),
+            )
+            self._prune_unused_dynamic_clients_tx(c, now)
 
     # ---- 小智设备 ----
 
@@ -6193,6 +6724,59 @@ def normalize_tags(tags: dict[str, list[str]]) -> list[tuple[str, str]]:
                 seen.add(value.lower())
                 out.append((tag_type, value))
     return out
+
+
+class OAuthError(Exception):
+    """RFC 6749 OAuth 错误。"""
+
+    def __init__(self, error: str, description: str, status: int = 400) -> None:
+        super().__init__(description)
+        self.error = error
+        self.description = description
+        self.status = status
+
+
+def normalize_oauth_resource(url: str) -> str:
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    if not parsed.scheme or not parsed.netloc:
+        return raw.rstrip("/")
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    if scheme == "https" and netloc.endswith(":443") and not netloc.startswith("["):
+        netloc = netloc[:-4]
+    elif scheme == "http" and netloc.endswith(":80") and not netloc.startswith("["):
+        netloc = netloc[:-3]
+    elif scheme == "https" and netloc.endswith("]:443"):
+        netloc = netloc[:-4]
+    elif scheme == "http" and netloc.endswith("]:80"):
+        netloc = netloc[:-3]
+    path = parsed.path.rstrip("/")
+    return urlunparse(parsed._replace(scheme=scheme, netloc=netloc, path=path))
+
+
+def oauth_resource_matches(expected: str, provided: str) -> bool:
+    exp = normalize_oauth_resource(expected)
+    prov = normalize_oauth_resource(provided)
+    if not exp or not prov:
+        return True
+    if exp == prov:
+        return True
+    if exp.endswith("/mcp") and prov == exp[: -len("/mcp")]:
+        return True
+    if prov.endswith("/mcp") and exp == prov[: -len("/mcp")]:
+        return True
+    return False
+
+
+def _verify_pkce_s256(verifier: str, challenge: str) -> bool:
+    if not re.fullmatch(r"[A-Za-z0-9\-._~]{43,128}", verifier):
+        return False
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    computed = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+    return secrets.compare_digest(computed, challenge)
 
 
 def new_access_token() -> str:

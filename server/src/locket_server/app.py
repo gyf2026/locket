@@ -33,6 +33,7 @@ from .input_worker import database
 from .llm import ChatClient, build_chat_client
 from .llm_queue import LLMTaskQueue, TaskCancelled
 from .mcp_server import build_mcp, http_routes
+from .oauth_mcp import oauth_router
 from .skill_api import skill_router
 from .narration import Narration
 from .plugins import BackgroundJob, PluginRegistry, default_registry, release_component
@@ -449,12 +450,18 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     cfg = rt.cfg
     started_at = to_iso(utcnow())
     rt.admin = rt.admin or AdminService(rt.store, rt)
-    mcp = build_mcp(rt.service, rt.store.verify_token, default=None, admin=rt.admin)
+    mcp = build_mcp(rt.service, rt.store.verify_mcp_token, default=None, admin=rt.admin)
     for plugin in rt.registry.all():
         if plugin.register_mcp is not None:
             plugin.register_mcp(mcp, rt)
     rt.mcp_notifier = getattr(mcp, "locket_notifier", None)
-    mcp_routes, mcp_session = http_routes(mcp, rt.store.verify_token, host=cfg.server.host)
+    mcp_routes, mcp_session = http_routes(
+        mcp,
+        rt.store.verify_mcp_token,
+        host=cfg.server.host,
+        fallback_public_url=lambda: rt.cfg.public_url,
+        verify_with_resource=lambda tok, res: rt.store.verify_mcp_token(tok, resource=res),
+    )
 
     context_wake = asyncio.Event()
     summary_wake = asyncio.Event()
@@ -682,6 +689,7 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
 
     async def prune_pairings() -> None:
         await database(rt.store.prune_pairing_requests)
+        await database(rt.store.prune_oauth)
 
     async def match_history() -> None:
         from .voice_history import match_batch
@@ -835,6 +843,13 @@ def create_app(rt: Runtime, local_sources: list[AudioSource] | None = None) -> F
     app.mount("/web", web_static(), name="web")
     app.include_router(dashboard_router(rt.store, rt.service, rt.status))
     app.include_router(skill_router(mcp, rt.service, rt.store.verify_token))
+    app.include_router(oauth_router(
+        rt.store,
+        rt.admin,
+        public_url_fn=lambda: rt.cfg.public_url,
+        require_token_fn=lambda: rt.cfg.require_access_token,
+        password_hash_fn=lambda: rt.cfg.password_hash,
+    ))
     app.router.routes.extend(mcp_routes)
     return app
 

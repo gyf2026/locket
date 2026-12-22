@@ -1497,6 +1497,73 @@ class AdminService:
     def revoke_token(self, p: Principal, name: str) -> dict[str, Any]:
         return self.revoke_connection(p, name, purge_unused=False)
 
+    # ---- MCP OAuth 2.1 客户端管理 ----
+
+    def _oauth_admin(self, p: Principal, action: str) -> None:
+        self._admin(p)
+        if p.bounded:
+            raise PermissionDenied(f"项目受限接入不能{action}")
+
+    def list_oauth_clients(self, p: Principal) -> dict[str, Any]:
+        self._oauth_admin(p, "管理 OAuth 客户端")
+        if "owner" in p.scopes:
+            return {"items": self.store.list_oauth_clients()}
+        return {"items": self.store.list_oauth_clients(created_by=p.name)}
+
+    def create_oauth_client(self, p: Principal, name: str, redirect_uris: list[str]) -> dict[str, Any]:
+        from .oauth_mcp import MAX_CLIENT_NAME_LEN, MAX_REDIRECT_URIS, validate_redirect_uri
+        from .store import OAuthError
+
+        self._oauth_admin(p, "创建 OAuth 客户端")
+        cleaned_name = (name or "").strip()
+        if not cleaned_name or len(cleaned_name) > MAX_CLIENT_NAME_LEN:
+            raise InvalidInput(f"客户端名称需为 1 到 {MAX_CLIENT_NAME_LEN} 个字符")
+        if not isinstance(redirect_uris, list) or not redirect_uris:
+            raise InvalidInput("请至少填写一个重定向 URI")
+        if len(redirect_uris) > MAX_REDIRECT_URIS:
+            raise InvalidInput(f"最多填写 {MAX_REDIRECT_URIS} 个重定向 URI")
+        validated: list[str] = []
+        for raw in redirect_uris:
+            try:
+                uri = validate_redirect_uri(raw)
+            except OAuthError as err:
+                raise InvalidInput(err.description) from None
+            if uri not in validated:
+                validated.append(uri)
+        record = self.store.create_oauth_client(
+            cleaned_name,
+            validated,
+            grant_types=["authorization_code", "refresh_token"],
+            response_types=["code"],
+            token_endpoint_auth_method="client_secret_post",
+            scope="mcp",
+            source="manual",
+            created_by=p.name,
+        )
+        self.store.add_admin_log(p.name, "create_oauth_client", f"client_id={record['client_id']} name={cleaned_name}")
+        return {
+            "client_id": record["client_id"],
+            "client_secret": record.get("client_secret", ""),
+            "client_name": record["client_name"],
+            "redirect_uris": record["redirect_uris"],
+            "created_by": record.get("created_by", ""),
+            "created_at": record["created_at"],
+        }
+
+    def delete_oauth_client(self, p: Principal, client_id: str) -> dict[str, Any]:
+        self._oauth_admin(p, "删除 OAuth 客户端")
+        cid = (client_id or "").strip()
+        if not cid:
+            raise InvalidInput("缺少 client_id")
+        existing = self.store.get_oauth_client(cid)
+        if existing is None:
+            raise InvalidInput("找不到该 OAuth 客户端")
+        if "owner" not in p.scopes and existing.get("created_by") != p.name:
+            raise PermissionDenied("只能删除你自己创建的 OAuth 客户端")
+        self.store.delete_oauth_client(cid)
+        self.store.add_admin_log(p.name, "delete_oauth_client", f"client_id={cid}")
+        return {"ok": True}
+
     # ---- MCP 接入管理(需求 25) ----
 
     def connection_options(self, p: Principal, client: str | None = None) -> dict[str, Any]:

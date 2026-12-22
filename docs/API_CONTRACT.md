@@ -357,6 +357,22 @@ MCP 的 `list_sources`、`search_transcript`、`list_project_history`、`list_ag
 
 `POST /api/admin/desktop/shutdown` 仅接受本机回环请求与本机 Host，要求本人管理权限、`X-Locket-Admin: 1` 和 JSON 请求体 `{}`。容器和正在更新的服务拒绝关闭。返回 `{"stopping":true}` 表示已请求正常退出，调用方仍需确认服务停止监听。
 
+## MCP OAuth 2.1 授权接口
+
+面向仅支持标准 OAuth 的远程 MCP 客户端（如 Gemini 网页版、Claude 网页版、MCP Inspector 等）。原有静态 Bearer 令牌（`lk_...`）在 `/mcp` 上保持兼容。`/mcp` 返回 401 时附带 `WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp"`（带无效令牌时附带 `error="invalid_token"`）。
+
+| 接口 | 行为 |
+|---|---|
+| `GET/OPTIONS /.well-known/oauth-protected-resource/mcp` 及 `/.well-known/oauth-protected-resource` | RFC 9728 受保护资源元数据（支持 CORS）。 |
+| `GET/OPTIONS /.well-known/oauth-authorization-server` | RFC 8414 授权服务器元数据（支持 CORS，`S256`、`iss` 参数）。 |
+| `POST/OPTIONS /oauth/register` | RFC 7591 动态客户端注册（最多 32 个 `https` 或本机 `http` 无 fragment 的 `redirect_uris`；支持 `none`、`client_secret_post`、`client_secret_basic`）。 |
+| `GET/POST /oauth/authorize` | 纯 HTML 授权确认页（CSRF Cookie 保护，不含 `form-action 'self'`）。远端需输入控制台密码或 owner 令牌确认。默认新建 Agent 接入（标准/只读/工作/自定义预设，禁止授予 `owner`、`admin`、`delete:any`），已认证时也可绑定已有非 owner/非设备/非桌面接入。 |
+| `POST/OPTIONS /oauth/token` | 支持 `authorization_code`（DCR 与公开客户端强制 PKCE `S256`）与 `refresh_token`（轮换并保留 60 秒宽限窗口；授权码重放会撤销已签发令牌）。兼容 Basic 与表单客户端认证。 |
+| `POST/OPTIONS /oauth/revoke` | RFC 7009 撤销 OAuth 访问/刷新令牌。 |
+| `GET /api/admin/oauth/clients`、`POST /api/admin/oauth/clients`、`POST /api/admin/oauth/clients/delete` | `owner` 可管理全部，非项目受限 `admin` 管理 Agent 可创建、查看和删除自己创建的客户端（同样提供 MCP 工具 `list_oauth_clients`、`create_oauth_client`、`delete_oauth_client` 和 CLI `locket oauth add/list/delete --json`）：列出手动及持有有效令牌的动态客户端（不回显密钥哈希）、手动创建客户端并返回一次性 `client_secret`、删除客户端并级联吊销令牌。 |
+
+OAuth 访问令牌以 `lko_` 开头，刷新令牌以 `lkr_` 开头，数据库仅保存哈希。`lko_` 令牌仅限 `/mcp` 使用，不被 `/api/admin/*`、`/api/skill/*` 或 `/api/recordings` 接受。撤销、暂停或轮换底层 Agent 接入会立即失效其关联 OAuth 令牌。
+
 ## 仅支持 Skill 的 Agent HTTP 兼容接口
 
 面向不支持 MCP 的客户端（如小豆），配套说明位于 [`skills/locket-http/SKILL.md`](../skills/locket-http/SKILL.md)。以下接口仅接受 `Authorization: Bearer <token>`（不接受控制台 Cookie 或本机免密），直接复用 MCP 工具注册表、权限与项目/敏感/结构化边界、`agent_access` 进度记录、`_locket_update` 与 `_locket_health`。

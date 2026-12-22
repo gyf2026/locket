@@ -4,6 +4,14 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.65] - 2026-12-22
+
+- Added built-in MCP OAuth 2.1 authorization server and RFC 9728 protected resource metadata (`/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`) so remote OAuth-only MCP clients such as Gemini Web and Claude Web can connect while keeping static Bearer tokens on `/mcp` fully compatible.
+- Scoped OAuth access tokens (`lko_...`) strictly to `/mcp` (rejected by `/api/admin/*`, `/api/skill/*`, and `/api/recordings`), stored only SHA-256 hashes (schema v38), enforced PKCE `S256` on dynamic/public clients, rotated refresh tokens with a 60-second grace window, and revoked linked OAuth tokens on code replay or underlying connection revoke/rotate/pause.
+- Added an OAuth 2.1 section in **Console → Agents → Online** with the public HTTPS `/mcp` URL and a collapsible **OAuth MCP Clients** management panel for creating/deleting pre-registered client credentials.
+- Enabled non-bounded `admin` management agents and deployment agents to manage OAuth clients (`created_by`-scoped for non-owner managers) via REST (`/api/admin/oauth/clients*`), MCP tools (`list_oauth_clients`, `create_oauth_client`, `delete_oauth_client`), and CLI (`locket oauth add/list/delete --json`).
+- Backend and bundled console release. Locket Desktop stays at 1.7.64.
+
 ## [1.7.64] - 2026-12-22
 
 - Start with a goal in the console and try shared tasks without a model. The new preset is opt-in.

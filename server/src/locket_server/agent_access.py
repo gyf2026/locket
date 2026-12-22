@@ -46,16 +46,8 @@ CREATE TABLE IF NOT EXISTS ctx_fact_grants (
 """
 
 
-def read_principal(store, digest):
+def _row_to_principal(r, now):
     from .store import Principal
-    now = utcnow()
-    rows = store._query(
-        "SELECT t.id,t.name,t.scopes,a.*, EXISTS(SELECT 1 FROM ctx_fact_privacy fp WHERE NOT EXISTS"
-        " (SELECT 1 FROM ctx_fact_grants g WHERE g.fact_id=fp.fact_id AND g.token_id=t.id)) AS filtered"
-        " FROM tokens t LEFT JOIN agent_access a ON t.id=a.token_id WHERE hash=? AND revoked_at IS NULL", (digest,))
-    if not rows:
-        return None
-    r = rows[0]
     pause = r["paused_until"]
     if pause == "manual" or (pause and from_iso(pause) > now) or (r["expires_at"] and from_iso(r["expires_at"]) <= now):
         return None
@@ -64,6 +56,28 @@ def read_principal(store, digest):
     return Principal(r["name"], scopes, token_id=r["id"], projects=projects,
                      filtered=bool(r["filtered"]) and "owner" not in scopes,
                      expires_at=r["expires_at"], revision=r["revision"] or 0)
+
+
+def read_principal(store, digest):
+    now = utcnow()
+    rows = store._query(
+        "SELECT t.id,t.name,t.scopes,a.*, EXISTS(SELECT 1 FROM ctx_fact_privacy fp WHERE NOT EXISTS"
+        " (SELECT 1 FROM ctx_fact_grants g WHERE g.fact_id=fp.fact_id AND g.token_id=t.id)) AS filtered"
+        " FROM tokens t LEFT JOIN agent_access a ON t.id=a.token_id WHERE hash=? AND revoked_at IS NULL", (digest,))
+    if not rows:
+        return None
+    return _row_to_principal(rows[0], now)
+
+
+def read_principal_by_id(store, token_id: int):
+    now = utcnow()
+    rows = store._query(
+        "SELECT t.id,t.name,t.scopes,a.*, EXISTS(SELECT 1 FROM ctx_fact_privacy fp WHERE NOT EXISTS"
+        " (SELECT 1 FROM ctx_fact_grants g WHERE g.fact_id=fp.fact_id AND g.token_id=t.id)) AS filtered"
+        " FROM tokens t LEFT JOIN agent_access a ON t.id=a.token_id WHERE t.id=? AND revoked_at IS NULL", (token_id,))
+    if not rows:
+        return None
+    return _row_to_principal(rows[0], now)
 
 
 def record(store, p, tool, outcome, resource="", policy=None):

@@ -27,6 +27,7 @@ import { EmptyState } from "../components/EmptyState";
 import { AgentSetupGuide, LocalManualSetup } from "./AgentSetupGuide";
 import { isSkillOnlyClient } from "./agentSetup";
 import { McpGuidance } from "./McpGuidance";
+import { OAuthClientsPanel } from "./OAuthClientsPanel";
 import { AgentAccess } from "./AgentAccess";
 import { useConsole } from "./ConsoleContext";
 import { Modal } from "../components/Modal";
@@ -687,6 +688,9 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [removingClient, setRemovingClient] = useState<string | null>(null);
   const [appliedResult, setAppliedResult] = useState<{ applied: ApplyLocalResponse["applied"]; name: string; client: string } | null>(null);
   const [firstCall, setFirstCall] = useState<{ name: string; connection?: ConnectionResult } | null>(null);
+  const [oauthOpen, setOauthOpen] = useState(false);
+  const [publicMcpUrl, setPublicMcpUrl] = useState("");
+  const oauthPanelRef = useRef<HTMLDetailsElement>(null);
   const firstCallName = firstCall?.name ?? null;
 
   const isCloudLlm = live.status?.privacy.llm.mode === "cloud";
@@ -1643,6 +1647,21 @@ export function AgentsView({ live }: AgentsViewProps) {
     if (active && showPicker && agentLocation === "local") void loadLocalDetect();
   }, [active, showPicker, agentLocation, loadLocalDetect]);
 
+  useEffect(() => {
+    if (!active || (!oauthOpen && !(showPicker && agentLocation === "online"))) return;
+    const controller = new AbortController();
+    apiGet<ConnectionOptionsResponse>("/api/admin/connections/options?client=other", controller.signal)
+      .then(res => {
+        if (controller.signal.aborted) return;
+        const found = (res.options ?? []).find(o => (o.via === "public" || o.via === "custom") && o.available && o.url);
+        setPublicMcpUrl(found?.url ?? "");
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setPublicMcpUrl("");
+      });
+    return () => controller.abort();
+  }, [active, oauthOpen, showPicker, agentLocation]);
+
   const activeEditPromptText =
     editingCustomPrompt[editPromptLang] ?? editingGeneratedPrompt[editPromptLang] ?? "";
   const isCustomEditPrompt = editingCustomPrompt[editPromptLang] !== null;
@@ -1813,6 +1832,48 @@ export function AgentsView({ live }: AgentsViewProps) {
               );
             })}
           </div>
+          {agentLocation === "online" && (
+            <div className="mt-4 space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 p-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="m-0 text-sm font-medium">
+                  {label(
+                    "支持标准 OAuth 的云端客户端（Gemini / Claude 网页版等）",
+                    "Standard OAuth cloud clients (Gemini / Claude Web, etc.)",
+                  )}
+                </h4>
+                <Badge tone="cloud">OAuth 2.1</Badge>
+              </div>
+              <p className="m-0 text-xs text-[var(--text-muted)] leading-relaxed">
+                {label(
+                  "直接填入上方 /mcp 地址即可自动完成 OAuth + 动态注册；若客户端需要手动填写 Client ID / Secret，点击下方按钮生成。",
+                  "Enter the /mcp URL above to connect automatically via OAuth + dynamic registration. If a client asks for a manual Client ID / Secret, use the button below to generate one.",
+                )}
+              </p>
+              {publicMcpUrl ? (
+                <CopyBox label="Streamable HTTP · OAuth MCP" text={publicMcpUrl} />
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] p-2.5 text-xs text-[var(--text-muted)]">
+                  <span>{label("尚未启用可从公网访问的 HTTPS 地址", "Public HTTPS URL is not enabled yet")}</span>
+                  <Button size="sm" variant="ghost" onClick={() => navigateTo("#/console/devices?tab=network")}>
+                    {label("前往网络接入", "Open network settings")}
+                  </Button>
+                </div>
+              )}
+              <div>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setOauthOpen(true);
+                    window.requestAnimationFrame(() => {
+                      oauthPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    });
+                  }}
+                >
+                  {label("配置 OAuth 客户端凭据", "Configure OAuth client credentials")}
+                </Button>
+              </div>
+            </div>
+          )}
         </Card>
       )}
     </div>
@@ -2106,6 +2167,13 @@ export function AgentsView({ live }: AgentsViewProps) {
           {/* Connection Setup Result */}
         </div>
       </details>
+
+      <OAuthClientsPanel
+        open={oauthOpen}
+        onOpenChange={setOauthOpen}
+        mcpUrl={publicMcpUrl}
+        panelRef={oauthPanelRef}
+      />
 
       <Modal
         open={firstCallName !== null}
