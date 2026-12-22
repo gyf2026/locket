@@ -121,11 +121,14 @@ def test_remote_grants_and_pause(rt):
 def test_skill_routes_are_registered(rt):
     import re
     from pathlib import Path
-    from locket_server.admin_api import admin_routes
+    from locket_server.admin_api import admin_router
 
     skill = (Path(__file__).resolve().parents[2] / "skills/locket-admin/SKILL.md").read_text()
     documented = set(re.findall(r"`(GET|POST) (/[^ `]+)`", skill))
-    actual = {(method, path) for method, path, _ in admin_routes(rt.admin, rt.service)}
+    # Binary downloads are registered directly alongside the JSON handlers.
+    router = admin_router(rt.admin, rt.store, rt.service)
+    actual = {(method, route.path.removeprefix("/api/admin")) for route in router.routes
+              if route.path.startswith(ROOT) for method in route.methods}
     assert documented and not documented - actual
 
 

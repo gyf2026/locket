@@ -20,7 +20,7 @@ A deployment agent with explicit host access can follow the repository installer
 
 ## Download a summary recording
 
-For a requested recording export, verify `admin`, `memory:read` and `transcript:read`. Find the card with MCP `get_conversation` or `GET /conversation?id=m:123`. Use the same authorized origin and Bearer header for `GET /conversation/audio?id=m:123`. The returned `audio_export_path` already includes the admin prefix. Save only a successful `audio/wav` response. HTTP 410 means the complete recording is unavailable. Downloading does not extend retention.
+For a requested recording export, verify `admin`, `memory:read` and `transcript:read`. Find the card with MCP `get_conversation` or `GET /conversation`. Use the same authorized origin and Bearer header for `GET /conversation/audio`. For both GET requests, pass the card ID as the `id` query parameter (for example, `id=m:123`). The returned `audio_export_path` already includes the admin prefix. Save only a successful `audio/wav` response. HTTP 410 means the complete recording is unavailable. Downloading does not extend retention.
 
 ## Diagnose before changing anything
 
