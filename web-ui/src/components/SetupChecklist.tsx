@@ -112,7 +112,7 @@ export function SetupChecklist({
 
   if (summary.ready && !isExpanded) {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/55 px-3.5 py-2 text-sm">
+      <div className="lk-status-strip flex-wrap justify-between gap-2">
         <span className="inline-flex min-w-0 items-center gap-2 font-medium text-[var(--text-primary)]">
           <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--ok-fg)]" aria-hidden="true" />
           <span className="truncate">{t("配置已就绪 · 已完成 {0}/{1}", summary.completed, summary.total)}</span>

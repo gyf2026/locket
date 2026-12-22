@@ -147,13 +147,15 @@ export function AgentAccess({ tokens }: { tokens: TokenInfo[] }) {
     );
   }
   return (
-    <details className={field}>
-      <summary className="cursor-pointer font-medium">
-        {l("授权与访问记录", "Access & activity")} · {l("管理权限", "Admin")}{" "}
-        {rows.filter(admin).length} · {l("已暂停或到期", "Paused or expired")}{" "}
-        {rows.filter((a) => a.paused || a.expired).length}
+    <details className="lk-details">
+      <summary>
+        <span>
+          {l("授权与访问记录", "Access & activity")} · {l("管理权限", "Admin")}{" "}
+          {rows.filter(admin).length} · {l("已暂停或到期", "Paused or expired")}{" "}
+          {rows.filter((a) => a.paused || a.expired).length}
+        </span>
       </summary>
-      <p className="mt-2 text-xs">
+      <p className="mt-1 text-xs text-[var(--text-muted)]">
         {l(
           "自本版本起记录 MCP 工具名、时间、结果和最多 20 个资源标识，明细保留 30 天。修改后由服务端自动下发。",
           "MCP usage starts with this release. Tool names, times, outcomes and up to 20 resource IDs are retained for 30 days. Policy changes apply automatically.",

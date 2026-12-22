@@ -35,10 +35,16 @@ export function AgentDialogueCard({ id, agent, source, topic, title, summary, st
         <Badge tone={memoryTone("project")} className="hover:underline">{project.name}</Badge>
       </a>
     ))}
-    <a href={drillHref(dialogueHash(agent, topic, kind))}
-      className="wrap-anywhere text-[var(--accent-fg)] hover:underline">
-      <Badge tone={memoryTone(isScheduled ? "scheduled" : "dialogue")}>{t(isScheduled ? "定时任务" : "Agent 对话")}</Badge> · {source} · {title || t(isScheduled ? "定时任务" : "未命名会话")}
+    <Badge tone={memoryTone(isScheduled ? "scheduled" : "dialogue")}>
+      {t(isScheduled ? "定时任务" : "Agent 对话")}
+    </Badge>
+    <a
+      href={drillHref(dialogueHash(agent, topic, kind))}
+      className="wrap-anywhere font-semibold text-[var(--text-primary)] hover:text-[var(--accent-fg)] hover:underline"
+    >
+      {title || t(isScheduled ? "定时任务" : "未命名会话")}
     </a>
+    <span className="text-xs font-medium text-[var(--text-muted)]">{source}</span>
   </span>} subtitle={time} actions={<HideMemoryButton id={id} label={title || source} />}>
     <AgentSummary summary={summary} state={state} />
     {children}

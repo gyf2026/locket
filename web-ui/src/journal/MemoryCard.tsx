@@ -280,7 +280,7 @@ export const MemoryCard = memo(function MemoryCard({
 
   return (
     <article
-      className={`group rounded-xl border p-4 sm:p-5 shadow-xs transition-colors ${
+      className={`group rounded-[1.125rem] border p-4 sm:p-5 shadow-[var(--shadow-sm)] transition-[border-color,box-shadow,background-color] hover:shadow-[var(--shadow-md)] ${
         selected
           ? "border-[var(--accent)] bg-[var(--accent-soft)]"
           : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--text-muted)]/35"

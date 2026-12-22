@@ -56,7 +56,7 @@ export function SegmentedControl<T extends string>({
       role={role}
       aria-label={ariaLabel}
       onKeyDown={handleKeyDown}
-      className={`inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-secondary)] p-0.5 ${className}`.trim()}
+      className={`inline-flex items-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-secondary)] p-0.5 ${className}`.trim()}
     >
       {options.map((opt) => {
         const active = opt.value === value;
@@ -80,7 +80,7 @@ export function SegmentedControl<T extends string>({
                 layoutId={`seg-${pillId}`}
                 transition={SPRING_PILL}
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 rounded-md bg-[var(--bg-elevated)] shadow-xs"
+                className="pointer-events-none absolute inset-0 rounded-[0.55rem] bg-[var(--bg-elevated)] shadow-[0_1px_3px_rgba(15,23,42,0.10),0_0_0_1px_var(--border-hairline)]"
               />
             )}
             <span className="relative z-10 inline-flex items-center gap-1.5">{opt.label}</span>

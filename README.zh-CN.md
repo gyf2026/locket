@@ -208,7 +208,7 @@ uv run --no-sync locket serve
 | **音频输入源** | 电脑麦克风（`sources.mic.auto_start` 默认关闭，按需开启）、手机浏览器（HTTPS 二维码扫码录音）、通用录音 HTTP 上传、ESP32-S3 方盒固件、自定义 PCM WebSocket（`/ws/audio`）、离线音频文件导入；支持多端并发收音、**分输入源单独暂停**与**重叠语音自动去重合并**（`heard_by`） |
 | **语音识别与声纹** | 转写场景自动准备本地 ASR 和声纹处理。支持 **SenseVoiceSmall-int8**（中/粤/英/日/韩自动识别）、**Faster Whisper** 及可选本地模型（**Paraformer**、**FunASR Nano**、**FireRedASR**），也支持用户明确确认后的云端 ASR；接入多人切分（`pyannote-segmentation-3.0`）与本地 **CAM++** 声纹（另可选 **ERes2NetV2** / **WeSpeaker ResNet34-LM**），支持通用样本与设备专用样本 |
 | **模型与检索** | 支持本地或云端兼容模型，按任务指定端点（`ask`、`summary`、`organize`、`dimensions`、`insights`）及可选备用模型。关键词检索可独立使用，语义检索可用推荐编码器或兼容的本地 ONNX 目录。 |
-| **Agent 客户端适配** | 内置一键接入向导：**Kiro、Claude Code、Cursor、VS Code、Codex、Antigravity、WorkBuddy、OpenClaw、DeepSeek Harness、Hermes、Windsurf、Trae、Gemini CLI、Cherry Studio**；云端分类支持 **Muse、Today、其他支持 MCP 的 Agent**，以及面向小豆等客户端的 **其他仅支持 Skill 的 Agent**（配套 `skills/locket-http/SKILL.md` 与 `/api/skill/*` HTTPS+JSON 接口） |
+| **Agent 客户端适配** | 内置一键接入向导：**Kiro、Claude Code、Cursor、VS Code、Codex、Antigravity、WorkBuddy、OpenClaw、DeepSeek Harness、Hermes、Windsurf、Trae、Gemini CLI、Cherry Studio**；云端分类支持 **Muse、Today、其他 MCP（令牌）**，以及面向小豆等客户端的 **其他仅支持 Skill 的 Agent**（配套 `skills/locket-http/SKILL.md` 与 `/api/skill/*` HTTPS+JSON 接口） |
 | **跨客户端同步与治理** | 5 类信息读写细粒度权限 + `delete:own` / `admin` + `delete:any`；项目指纹归一、严禁未来时间的事件时间重放；服务端入库前密钥/源码片段自动脱敏；控制台下发**全局规则 / 单 Agent 提示词 / 同步策略**并通过 `_locket_update` 自动发现；**按需读取**，具有 `sync:initial` 或 `admin` 的接入支持首次基线同步 |
 
 ## 核心特色

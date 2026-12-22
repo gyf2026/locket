@@ -852,7 +852,7 @@ export const CONSOLE_UI: Record<string, string> = {
   "Today": "Today",
   "小豆（Xiaodou）": "Xiaodou",
   "豆包工作台": "Doubao Workbench",
-  "其他支持 MCP 的 Agent": "Other MCP-capable agent",
+  "其他 MCP（令牌）": "Other MCP (Token)",
   "其他仅支持 Skill 的 Agent": "Other Skill-only agent",
   "通用 HTTP/stdio": "Universal HTTP / stdio",
   "一键开启局域网接入": "Enable LAN access",

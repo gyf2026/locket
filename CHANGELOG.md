@@ -4,6 +4,12 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [1.7.67] - 2026-12-22
+
+- Upgraded the Journal and Console visual system across Light and Dark modes: unified surface/color tokens with `oklab` mixing, clearer button and input boundary contrast, clickable overview metric cards with semantic color dots, refreshed status strips and Console settings rows, single-layer timeline filter chips inside an elevated filter bar, sticky day-grouped timeline rails with type-colored accents, cleaner dialogue/project/insight card hierarchy, and hover-revealed secondary actions.
+- Added inline OAuth MCP client credentials configuration inside **Console → Agents → Online → OAuth MCP (Gemini / Claude, etc.)** and renamed the token-based cloud MCP preset to **Other MCP (Token)** (`其他 MCP（令牌）`).
+- Backend and bundled console release. Locket Desktop stays at 1.7.66.
+
 ## [1.7.66] - 2026-12-22
 
 - Unblocked `LLMTaskQueue.wait()` immediately on shutdown when a background worker thread is stalled on an in-flight LLM request.

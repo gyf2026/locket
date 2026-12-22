@@ -248,7 +248,9 @@ export function AgentMaterialsView({ params, refreshSignal, onOpenMemory, dialog
           <div className="divide-y divide-[var(--border-hairline)]">{group.items.map((item) => preview(item))}</div>
         </Card>;
       })}
-    </div> : isHistory ? <TimelineRail entries={items} render={(item) => <Card
+    </div> : isHistory ? <TimelineRail entries={items}
+      toneOf={(item) => memoryTone(item.kind === "unclassified" ? "agent" : item.kind)}
+      render={(item) => <Card
       subtitle={item.time_estimated ? t("时间取自接收时间") : item.source}
       actions={<>
         <Badge tone={memoryTone(item.kind === "unclassified" ? "agent" : item.kind)}>{t(labels[item.kind])}</Badge>

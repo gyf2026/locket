@@ -27,7 +27,7 @@ import { EmptyState } from "../components/EmptyState";
 import { AgentSetupGuide, LocalManualSetup } from "./AgentSetupGuide";
 import { isSkillOnlyClient } from "./agentSetup";
 import { McpGuidance } from "./McpGuidance";
-import { OAuthClientsPanel } from "./OAuthClientsPanel";
+import { OAuthClientsManager, OAuthClientsPanel } from "./OAuthClientsPanel";
 import { AgentAccess } from "./AgentAccess";
 import { useConsole } from "./ConsoleContext";
 import { Modal } from "../components/Modal";
@@ -689,8 +689,9 @@ export function AgentsView({ live }: AgentsViewProps) {
   const [appliedResult, setAppliedResult] = useState<{ applied: ApplyLocalResponse["applied"]; name: string; client: string } | null>(null);
   const [firstCall, setFirstCall] = useState<{ name: string; connection?: ConnectionResult } | null>(null);
   const [oauthOpen, setOauthOpen] = useState(false);
+  const [inlineOauthOpen, setInlineOauthOpen] = useState(false);
+  const [oauthRefreshKey, setOauthRefreshKey] = useState(0);
   const [publicMcpUrl, setPublicMcpUrl] = useState("");
-  const oauthPanelRef = useRef<HTMLDetailsElement>(null);
   const firstCallName = firstCall?.name ?? null;
 
   const isCloudLlm = live.status?.privacy.llm.mode === "cloud";
@@ -1085,6 +1086,7 @@ export function AgentsView({ live }: AgentsViewProps) {
         forgetTokenSecret(res.connection.name);
         setCreateOpen(false);
         setAdding(false);
+        setInlineOauthOpen(false);
         setAppliedResult({ applied: res.applied, name: res.connection.name, client: res.connection.client });
         setFirstCall({ name: res.connection.name, connection: res.connection });
         await Promise.all([loadTokensAndLog(), loadLocalDetect()]);
@@ -1176,6 +1178,7 @@ export function AgentsView({ live }: AgentsViewProps) {
       if (res) {
         forgetTokenSecret(res.name);
         setAdding(false);
+        setInlineOauthOpen(false);
         setModalResult(res);
         setRiskConfirmed(false);
         await loadTokensAndLog();
@@ -1837,16 +1840,16 @@ export function AgentsView({ live }: AgentsViewProps) {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="m-0 text-sm font-medium">
                   {label(
-                    "支持标准 OAuth 的云端客户端（Gemini / Claude 网页版等）",
-                    "Standard OAuth cloud clients (Gemini / Claude Web, etc.)",
+                    "OAuth MCP（Gemini / Claude 等）",
+                    "OAuth MCP (Gemini / Claude, etc.)",
                   )}
                 </h4>
                 <Badge tone="cloud">OAuth 2.1</Badge>
               </div>
               <p className="m-0 text-xs text-[var(--text-muted)] leading-relaxed">
                 {label(
-                  "直接填入上方 /mcp 地址即可自动完成 OAuth + 动态注册；若客户端需要手动填写 Client ID / Secret，点击下方按钮生成。",
-                  "Enter the /mcp URL above to connect automatically via OAuth + dynamic registration. If a client asks for a manual Client ID / Secret, use the button below to generate one.",
+                  "填入下方 /mcp 地址即可自动完成 OAuth 授权；若客户端需要手动填写 Client ID / Secret，点击下方配置凭据。",
+                  "Enter the /mcp URL below for automatic OAuth setup. If your client requires a manual Client ID / Secret, configure credentials below.",
                 )}
               </p>
               {publicMcpUrl ? (
@@ -1862,16 +1865,24 @@ export function AgentsView({ live }: AgentsViewProps) {
               <div>
                 <Button
                   size="sm"
-                  onClick={() => {
-                    setOauthOpen(true);
-                    window.requestAnimationFrame(() => {
-                      oauthPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-                    });
-                  }}
+                  aria-expanded={inlineOauthOpen}
+                  onClick={() => setInlineOauthOpen((prev) => !prev)}
                 >
-                  {label("配置 OAuth 客户端凭据", "Configure OAuth client credentials")}
+                  {inlineOauthOpen
+                    ? label("收起凭据配置", "Hide credentials")
+                    : label("配置 OAuth 客户端凭据", "Configure OAuth client credentials")}
                 </Button>
               </div>
+              {inlineOauthOpen && (
+                <div className="border-t border-[var(--border-hairline)] pt-3">
+                  <OAuthClientsManager
+                    active={inlineOauthOpen}
+                    showIntro={false}
+                    refreshVersion={oauthRefreshKey}
+                    onChanged={() => setOauthRefreshKey((v) => v + 1)}
+                  />
+                </div>
+              )}
             </div>
           )}
         </Card>
@@ -1891,7 +1902,11 @@ export function AgentsView({ live }: AgentsViewProps) {
                 size="sm"
                 variant={adding ? "ghost" : "primary"}
                 aria-expanded={adding}
-                onClick={() => setAdding(!adding)}
+                onClick={() => {
+                  const next = !adding;
+                  setAdding(next);
+                  if (!next) setInlineOauthOpen(false);
+                }}
               >
                 {!adding && <Plus className="h-4 w-4" aria-hidden="true" />}
                 <span>{adding ? t("取消") : t("添加接入")}</span>
@@ -2172,7 +2187,8 @@ export function AgentsView({ live }: AgentsViewProps) {
         open={oauthOpen}
         onOpenChange={setOauthOpen}
         mcpUrl={publicMcpUrl}
-        panelRef={oauthPanelRef}
+        refreshVersion={oauthRefreshKey}
+        onChanged={() => setOauthRefreshKey((v) => v + 1)}
       />
 
       <Modal

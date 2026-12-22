@@ -98,30 +98,37 @@ const kinds = [
 ];
 
 export function TimelineRail<T extends { id: string; occurred_at: string }>({
-  entries, render,
-}: { entries: T[]; render: (entry: T) => ReactNode }) {
+  entries, render, toneOf, stickyDays = false,
+}: { entries: T[]; render: (entry: T) => ReactNode; toneOf?: (entry: T) => string | undefined; stickyDays?: boolean }) {
   const { lang } = useI18n();
   const dayLabel = new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en-US", { dateStyle: "full", timeZone: "UTC" });
-  return <ol className="m-0 list-none border-l border-[var(--border-hairline)] p-0 pl-4 sm:pl-5">
-    {entries.map((entry, index) => {
-      const date = entry.occurred_at.slice(0, 10);
-      const newDay = date !== entries[index - 1]?.occurred_at.slice(0, 10);
-      const parsed = new Date(`${date}T12:00:00Z`);
+  // 连续同一天的记录归成一组：日期标题在组内吸顶，滚动长列表时始终知道自己在哪一天。
+  const days: { date: string; items: T[] }[] = [];
+  for (const entry of entries) {
+    const date = entry.occurred_at.slice(0, 10);
+    const last = days[days.length - 1];
+    if (last?.date === date) last.items.push(entry);
+    else days.push({ date, items: [entry] });
+  }
+  return <div className="lk-rail" data-sticky={stickyDays || undefined}>
+    {days.map((day, index) => {
+      const parsed = new Date(`${day.date}T12:00:00Z`);
       const formattedDay = Number.isNaN(parsed.getTime())
-        ? date
+        ? day.date
         : dayLabel.format(parsed).replace(/日星期/, "日 星期");
-      return <li key={entry.id} className="relative pb-3">
-        {newDay && <h2 className="mb-2 mt-1 text-sm font-semibold text-[var(--text-primary)]">
-          {formattedDay}
-        </h2>}
-        <time dateTime={entry.occurred_at}
-          className="relative -ml-4 mb-1 inline-flex items-center rounded bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--text-muted)] sm:-ml-5">
-          {entry.occurred_at.slice(11, 16)}
-        </time>
-        {render(entry)}
-      </li>;
+      return <section key={`${day.date}:${index}`} className="lk-rail-day" aria-label={formattedDay}>
+        <h2 className="lk-rail-day-title">{formattedDay}</h2>
+        <ol className="lk-rail-list">
+          {day.items.map((entry) => <li key={entry.id} className="lk-rail-item" data-tone={toneOf?.(entry)}>
+            <time dateTime={entry.occurred_at} className="lk-rail-time">
+              {entry.occurred_at.slice(11, 16)}
+            </time>
+            {render(entry)}
+          </li>)}
+        </ol>
+      </section>;
     })}
-  </ol>;
+  </div>;
 }
 
 export function JournalTimeline({ view, params, refreshSignal, queueItems, onRefreshQueue, onInspect, onOpenQuickNote }: {
@@ -255,7 +262,7 @@ export function JournalTimeline({ view, params, refreshSignal, queueItems, onRef
           : date && <Button size="sm" onClick={() => manageDay(date)}>{t("管理当天记录")}</Button>}
       </div>
     </header>
-    <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => { event.preventDefault(); setFilters({ q: draft.trim() }); }}>
+    <form className="lk-filter-bar flex flex-wrap items-end gap-3" onSubmit={(event) => { event.preventDefault(); setFilters({ q: draft.trim() }); }}>
       <label className="min-w-44 flex-1 text-xs text-[var(--text-muted)]">{t("关键词")}
         <input type="search" value={draft} onChange={(event) => setDraft(event.target.value)}
           className="lk-input mt-1 block w-full text-sm"
@@ -279,29 +286,35 @@ export function JournalTimeline({ view, params, refreshSignal, queueItems, onRef
     {showFilterChips && <div className="flex flex-wrap items-center gap-2">
       {["topic", "person"].map((key) => {
         const value = params.get(key);
-        return value && <Button size="sm" variant="primary" key={key} onClick={() => setFilters({ [key]: "" })}>
+        return value && <button type="button" className="lk-filter-chip" aria-pressed="true" key={key} onClick={() => setFilters({ [key]: "" })}>
           {key === "topic" ? "#" : "@"}{value} ×
-        </Button>;
+        </button>;
       })}
       {!recordingMode && kinds.map(([key, label]) => {
         const activeKind = params.get("kind") ?? "";
-        return <Button size="sm" key={`kind:${key}`} variant={activeKind === key ? "primary" : "ghost"}
-          aria-pressed={activeKind === key} onClick={() => setFilters({ kind: key, ...(key === "todo" ? {} : { include_done: "" }) })}>
-          {key ? <Badge tone={memoryTone(key)}>{t(label)}</Badge> : t(label)}
-        </Button>;
+        return <button type="button" key={`kind:${key}`} className="lk-filter-chip"
+          data-tone={key ? memoryTone(key) : undefined}
+          aria-pressed={activeKind === key}
+          onClick={() => setFilters({ kind: key, ...(key === "todo" ? {} : { include_done: "" }) })}>
+          {t(label)}
+        </button>;
       })}
       {!recordingMode && params.get("kind") === "todo" && (
-        <Button size="sm" variant={includeDone ? "primary" : "ghost"} aria-pressed={includeDone}
+        <button type="button" className="lk-filter-chip" data-tone="ok" aria-pressed={includeDone}
           onClick={() => setFilters({ include_done: includeDone ? "" : "1" })}>
           {t("含已完成")}
-        </Button>
+        </button>
       )}
     </div>}
     {failed ? <Banner tone="warn" actions={<Button onClick={() => setAttempt((n) => n + 1)}>{t("重试")}</Button>}>
       {t("时间线加载失败。")}
     </Banner> : loading && !items.length ? <SkeletonList count={3} /> : !items.length ?
       <EmptyState icon={recordingMode ? <FileAudio /> : <BookOpen />} title={t("没有匹配的记录")} /> :
-      <TimelineRail entries={items} render={(entry) => {
+      <TimelineRail entries={items} stickyDays
+        toneOf={(entry) => entry.dialogue ? memoryTone(entry.kind === "scheduled" ? "scheduled" : "dialogue")
+          : entry.memory?.kind === "segment" ? memoryTone("recording")
+          : entry.projects?.length ? memoryTone("project") : memoryTone(entry.kind)}
+        render={(entry) => {
         const visibilityId = journalEntryId(entry.id);
         const progress = groups.get(entry.id);
         if (entry.dialogue && entry.agent) return <AgentDialogueCard

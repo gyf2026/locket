@@ -6,8 +6,6 @@
     --forest: light-dark(#478764, #79b99b);
     --sun: light-dark(#ffdb91, #ffe3aa);
   }
-  [data-theme] .lk-desktop[data-mode="journal"] { --bg-canvas: light-dark(#f8faf6, #101a18); }
-  [data-theme] .lk-desktop[data-mode="console"] { --bg-canvas: light-dark(#f4f7fb, #101620); }
   .lk-scenery {
     display: block;
     position: fixed;
@@ -40,7 +38,7 @@
     position: relative;
     isolation: isolate;
     overflow: hidden;
-    border: 1px solid color-mix(in srgb, var(--forest) 16%, transparent);
+    border: 1px solid color-mix(in oklab, var(--forest) 16%, transparent);
     border-radius: 18px;
     padding: 20px 26px;
     background: linear-gradient(110deg, light-dark(#f0f6eb, #20332c), light-dark(#e2f1e7, #1c3832));
@@ -83,7 +81,7 @@
   .lk-desktop .lk-btn:active:not(:disabled) { transform: scale(.97); }
   .lk-desktop .overview-grid .lk-card:hover {
     box-shadow: var(--shadow-md);
-    border-color: color-mix(in srgb, var(--ink) 24%, transparent);
+    border-color: color-mix(in oklab, var(--ink) 24%, transparent);
   }
   .lk-desktop .overview-grid header button svg { transition: translate 140ms ease; }
   .lk-desktop .overview-grid header button:hover svg { translate: 3px 0; }

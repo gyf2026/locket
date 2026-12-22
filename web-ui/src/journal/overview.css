@@ -42,8 +42,8 @@
 
 .overview-grid .lk-card {
   padding: 0;
-  border-radius: 1rem;
-  border-color: color-mix(in srgb, var(--ink) 9%, var(--border-hairline));
+  border-radius: 1.125rem;
+  border-color: color-mix(in oklab, var(--ink) 9%, var(--border-hairline));
   box-shadow: var(--shadow-sm);
   transition: box-shadow 180ms ease, border-color 180ms ease;
 }
@@ -51,9 +51,9 @@
 .overview-grid header {
   padding: .75rem 1rem;
   flex-wrap: wrap;
-  border-radius: 1rem 1rem 0 0;
-  background: linear-gradient(105deg, color-mix(in srgb, var(--ink) 9%, transparent), transparent);
-  border-bottom: 1px solid color-mix(in srgb, var(--ink) 13%, transparent);
+  border-radius: 1.125rem 1.125rem 0 0;
+  background: linear-gradient(105deg, color-mix(in oklab, var(--ink) 9%, transparent), transparent);
+  border-bottom: 1px solid color-mix(in oklab, var(--ink) 13%, transparent);
 }
 
 .overview-grid h2 > svg {
@@ -61,21 +61,27 @@
   height: 2rem;
   padding: .425rem;
   color: var(--ink);
-  background: color-mix(in srgb, var(--ink) 11%, var(--bg-elevated));
+  background: color-mix(in oklab, var(--ink) 11%, var(--bg-elevated));
   border-radius: .625rem;
 }
 
 .overview-grid header button { color: var(--ink); }
-.overview-grid ul { padding-inline: .5rem; }
+.overview-grid ul { padding: .375rem .5rem; }
 .overview-grid li {
-  padding: .8rem .625rem;
+  padding: .75rem .625rem;
   border-bottom: 1px solid var(--border-hairline);
-  transition: background-color .15s;
+  transition: background-color 150ms ease, border-color 150ms ease;
 }
 .overview-grid li:last-child { border-bottom: 0; }
 .overview-grid li:is(:hover, :focus-within) {
-  background: color-mix(in srgb, var(--ink) 5%, transparent);
-  border-radius: .625rem;
+  background: color-mix(in oklab, var(--ink) 5%, transparent);
+  border-radius: .75rem;
+  border-bottom-color: transparent;
+}
+.overview-grid li .lk-pill:not(.lk-hide-action) {
+  padding: .1rem .45rem;
+  font-size: .6875rem;
+  line-height: 1.35;
 }
 .overview-grid button.lk-pill {
   background: transparent;

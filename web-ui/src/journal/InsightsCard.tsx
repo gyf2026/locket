@@ -295,7 +295,7 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
             const refTags = evidenceRefTags(item);
             const busy = busyId === item.id;
             return (
-              <li key={item.id} className="flex flex-col gap-2">
+              <li key={item.id} data-tone={cat.tone} className="lk-insight-item flex flex-col gap-2">
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge tone={cat.tone}>{cat.label}</Badge>
@@ -314,8 +314,8 @@ export function InsightsCard({ refreshSignal }: { refreshSignal: number }) {
                     </p>
                   )}
                   {item.evidence_preview && item.evidence_preview.length > 0 && (
-                    <details className="pt-0.5 text-xs text-[var(--text-muted)]">
-                      <summary className="cursor-pointer select-none hover:text-[var(--text-primary)]">
+                    <details className="lk-insight-evidence pt-0.5 text-xs text-[var(--text-muted)]">
+                      <summary>
                         {t("查看关联依据（{0} 条）", item.evidence_preview.length)}
                       </summary>
                       <ul className="m-0 mt-1.5 list-none space-y-1 border-l-2 border-[var(--border-hairline)] pl-2.5">

@@ -1,1 +1,0 @@
-import{j as n}from"./vendor-react-CycvGi9z.js";import{u as t,a as e,B as a}from"./index-BNShM3NJ.js";function d({retry:r,loading:s}){const{t:o}=t();return n.jsx(e,{tone:"bad",actions:n.jsx(a,{size:"sm",disabled:s,onClick:()=>void r(),children:o(s?"加载中…":"重新加载")}),children:o("无法加载此页面。请检查服务连接和访问权限。")})}export{d as C};

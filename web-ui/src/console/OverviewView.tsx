@@ -360,7 +360,7 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
           <button
             type="button"
             onClick={() => navigateTo("#/console/models")}
-            className="flex w-full cursor-pointer items-center justify-between gap-3 py-2.5 text-left hover:text-[var(--accent-fg)]"
+            className="lk-list-row cursor-pointer items-center justify-between gap-3 text-left hover:text-[var(--accent-fg)]"
           >
             <div>
               <div className="font-medium text-[var(--text-primary)]">{t("模型运行")}</div>
@@ -368,13 +368,13 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
                 {llmSummary} · {asrSummary}
               </div>
             </div>
-            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]">{t("查看模型")} →</span>
+            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]" data-row-arrow="">{t("查看模型")} →</span>
           </button>
 
           <button
             type="button"
             onClick={() => navigateTo("#/console/devices?tab=network")}
-            className="flex w-full cursor-pointer items-center justify-between gap-3 py-2.5 text-left hover:text-[var(--accent-fg)]"
+            className="lk-list-row cursor-pointer items-center justify-between gap-3 text-left hover:text-[var(--accent-fg)]"
           >
             <div>
               <div className="flex flex-wrap items-center gap-2 font-medium text-[var(--text-primary)]">
@@ -383,7 +383,7 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
               </div>
               <div className="text-xs text-[var(--text-muted)]">{remoteSummary}</div>
             </div>
-            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]">
+            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]" data-row-arrow="">
               {publicConfigured ? t("立即验证") : t("管理网络")} →
             </span>
           </button>
@@ -391,7 +391,7 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
           <button
             type="button"
             onClick={() => navigateTo("#/console/system?tab=recovery")}
-            className="flex w-full cursor-pointer items-center justify-between gap-3 py-2.5 text-left hover:text-[var(--accent-fg)]"
+            className="lk-list-row cursor-pointer items-center justify-between gap-3 text-left hover:text-[var(--accent-fg)]"
           >
             <div>
               <div className="font-medium text-[var(--text-primary)]">
@@ -406,12 +406,12 @@ export function OverviewView({ live }: { live: LiveStatusState }) {
                 {latest && <div>{t("最新备份")} · {latest.kind === "migration" ? t("升级前备份") : latest.kind === "auto" ? t("自动快照") : t("手动备份")} · {fmtTime(latest.modified_at, lang)}</div>}
               </div>
             </div>
-            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]">{t("备份与回收站")} →</span>
+            <span className="shrink-0 text-xs font-medium text-[var(--accent-fg)]" data-row-arrow="">{t("备份与回收站")} →</span>
           </button>
         </div>
       </Card>
       {pendingSectionHealthy ? (
-        <div className="flex items-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-secondary)]/55 px-3.5 py-2.5 text-sm">
+        <div className="lk-status-strip">
           <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--ok-fg)]" aria-hidden="true" />
           <span className="font-medium text-[var(--text-primary)]">{t("待处理事项")}</span>
           <span className="text-[var(--text-muted)]">· {t("暂无待处理提醒")}</span>

@@ -313,24 +313,28 @@ export function JournalOverview({
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
         {[
           {
+            ink: "overview-projects",
             label: t("近 24h Agent 同步"),
             value: overviewStats?.agents.syncs_24h ?? null,
             emptyText: t("暂无 · 去接入"),
             href: overviewStats?.agents.syncs_24h ? "#/journal/agents" : "#/console/agents",
           },
           {
+            ink: "overview-activity",
             label: t("近 24h 录音转写"),
             value: overviewStats?.transcripts.segments_24h ?? null,
             emptyText: t("暂无 · 去配置"),
             href: overviewStats?.transcripts.segments_24h ? TRANSCRIPT_HASH : "#/console/models?tab=asr",
           },
           {
+            ink: "overview-tasks",
             label: t("待处理待办"),
             value: openTodoCount,
             emptyText: t("已清空"),
             href: "#/journal/todos",
           },
           {
+            ink: "overview-insights",
             label: t("待确认事项"),
             value: pendingReviewCount,
             valueText: pendingReviewCount > 0 && pendingReviewHasMore ? `${pendingReviewCount}+` : undefined,
@@ -342,17 +346,20 @@ export function JournalOverview({
             key={metric.label}
             type="button"
             onClick={() => navigateTo(metric.href)}
-            className="flex cursor-pointer flex-col items-start gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-left transition-colors hover:border-[var(--accent)]"
+            className={`lk-metric ${metric.ink}`}
           >
-            <span className="text-xs text-[var(--text-muted)]">{metric.label}</span>
+            <span className="lk-metric-head">
+              <span className="lk-metric-label">{metric.label}</span>
+              <ArrowRight className="lk-metric-arrow h-3.5 w-3.5" aria-hidden="true" />
+            </span>
             {metric.value === null ? (
-              <span className="text-sm font-medium text-[var(--text-muted)]">—</span>
+              <span className="lk-skeleton mt-1 h-6 w-14" aria-label={t("加载中…")} />
             ) : metric.value > 0 ? (
-              <span className="text-xl font-semibold tabular-nums text-[var(--text-primary)]">
+              <span className="lk-metric-value">
                 {metric.valueText ?? metric.value}
               </span>
             ) : (
-              <span className="text-sm font-medium text-[var(--accent-fg)]">{metric.emptyText}</span>
+              <span className="lk-metric-empty">{metric.emptyText}</span>
             )}
           </button>
         ))}

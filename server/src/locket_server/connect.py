@@ -67,7 +67,7 @@ ONLINE_CLIENT_META: dict[str, dict[str, str]] = {
     "other": {
         "client": "other",
         "id": "other",
-        "label": "其他支持 MCP 的 Agent",
+        "label": "其他 MCP（令牌）",
         "transport": "mcp",
         "description": "适用于其他支持 Streamable HTTP / stdio MCP 的云端或自定义 Agent",
     },

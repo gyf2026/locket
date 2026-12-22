@@ -116,7 +116,7 @@ export function HideMemoryButton({ id, label }: { id: string; label: string }) {
   const { entries, isPending, isHidden, save } = useMemoryVisibility();
   const hidden = isHidden(id);
   const Icon = hidden ? Eye : EyeOff;
-  return <button type="button" className="lk-pill shrink-0 cursor-pointer hover:border-[var(--accent)] disabled:cursor-default disabled:opacity-60"
+  return <button type="button" className="lk-pill lk-hide-action shrink-0 cursor-pointer hover:border-[var(--accent)] disabled:cursor-default disabled:opacity-60"
     disabled={!entries || isPending(id)} onClick={() => void save(id, !hidden, hidden ? undefined : label)}>
     <Icon className="h-3 w-3" aria-hidden="true" />{t(hidden ? "恢复记忆" : "隐藏")}
   </button>;

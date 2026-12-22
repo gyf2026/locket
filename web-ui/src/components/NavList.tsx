@@ -62,7 +62,7 @@ export function NavList({ groups, label }: { groups: NavListGroup[]; label: stri
               onClick={item.onClick}
               className={`relative flex items-center gap-2 rounded-md px-3 py-2 text-sm whitespace-nowrap transition-colors disabled:opacity-50 ${
                 item.active
-                  ? "font-medium text-[var(--text-primary)]"
+                  ? "font-medium text-[var(--text-primary)] [&_svg]:text-[var(--accent-fg)]"
                   : "text-[var(--text-muted)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -71,7 +71,7 @@ export function NavList({ groups, label }: { groups: NavListGroup[]; label: stri
                   layoutId={`nav-${navId}`}
                   transition={SPRING_PILL}
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 rounded-md border-l-2 border-[var(--accent)] bg-[var(--accent-soft)]"
+                  className="pointer-events-none absolute inset-0 rounded-lg bg-[var(--accent-soft)] shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--accent)_14%,transparent)] forced-colors:border forced-colors:border-[Highlight]"
                 />
               )}
               <span className="relative z-10 inline-flex items-center gap-2">

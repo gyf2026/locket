@@ -18,7 +18,7 @@ import { JOURNAL_NAV_HASH, navigateTo } from "../router";
 import { AgentSummary, dialogueHash } from "./AgentDialogueCard";
 import { FactEvidenceInline } from "./FactEvidenceInline";
 import { useJournalNav } from "./JournalNavContext";
-import { journalEntryId, PROJECTS_HASH, type OpenMemory } from "./journalContent";
+import { journalEntryId, memoryTone, PROJECTS_HASH, type OpenMemory } from "./journalContent";
 import { TimelineRail } from "./JournalTimeline";
 import { HideMemoryButton, useMemoryVisibility } from "./MemoryVisibility";
 import {
@@ -767,7 +767,9 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
                         {t("会话记录加载失败。")}
                       </Banner>
                     ) : items.length ? (
-                      <TimelineRail entries={items} render={(item) => renderTurnCard(item, false)} />
+                      <TimelineRail entries={items}
+                        toneOf={(item) => memoryTone(item.fact_id ? "project" : "dialogue")}
+                        render={(item) => renderTurnCard(item, false)} />
                     ) : (
                       <EmptyState title={t("暂无会话记录")} />
                     )}
@@ -786,7 +788,9 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
           {t("会话记录加载失败。")}
         </Banner>
       ) : filteredTimeline.length ? (
-        <TimelineRail entries={filteredTimeline} render={(item) => renderTurnCard(item, hasNamedSessions)} />
+        <TimelineRail entries={filteredTimeline}
+          toneOf={(item) => memoryTone(item.fact_id ? "project" : "dialogue")}
+          render={(item) => renderTurnCard(item, hasNamedSessions)} />
       ) : (
         <EmptyState title={t("没有匹配的记录")} />
       )}
@@ -835,7 +839,10 @@ export function JournalProjects({ projectId, refreshSignal, onOpenMemory, onChan
               aria-hidden="true">
               <GripVertical className="h-4 w-4" />
             </span>}
-            <a href={projectHash(item.id)} className="hover:underline">{item.name}</a>
+            <a href={projectHash(item.id)} className="inline-flex items-center gap-1 hover:text-[var(--accent-fg)] hover:underline">
+              <span>{item.name}</span>
+              <ChevronRight className="lk-project-arrow h-4 w-4 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+            </a>
           </span>} actions={<>
             {!item.id.startsWith("entity:") && <Badge>{t("历史工作项目")}</Badge>}
             {visible.length > 1 && <Button size="sm" variant="ghost" onClick={() => setMerge({ source: item.id, target: "" })}>

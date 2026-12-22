@@ -1425,7 +1425,7 @@ export function DevicesView({ route, live, onRestart }: DevicesViewProps) {
                 return (
                   <div
                     key={`${row.kindKey}:${row.name}`}
-                    className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                    className="-mx-2 flex flex-wrap items-center justify-between gap-3 px-2 py-3 transition-colors hover:rounded-xl hover:bg-[var(--bg-secondary)]/45 focus-within:rounded-xl first:pt-1.5 last:pb-1.5"
                   >
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">

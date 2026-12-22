@@ -43,7 +43,7 @@ export function ModuleBar<T extends string>({
                 layoutId={`mod-${pillId}`}
                 transition={SPRING_PILL}
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 rounded-[0.45rem] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-sm"
+                className="pointer-events-none absolute inset-0 rounded-[0.5rem] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[0_1px_3px_rgba(15,23,42,0.08)]"
               />
             )}
             <span className="relative z-10 inline-flex items-center gap-1.5">{item.label}</span>

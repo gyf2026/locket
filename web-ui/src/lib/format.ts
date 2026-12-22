@@ -185,7 +185,7 @@ export function clientLabel(id: string, t: TranslateFn): string {
     "doubao-work": t("豆包工作台"),
     xiaodou: t("小豆"),
     "skill-agent": t("其他仅支持 Skill 的 Agent"),
-    other: t("其他支持 MCP 的 Agent"),
+    other: t("其他 MCP（令牌）"),
     xiaozhi: t("ESP32 设备"),
   };
   return localized[key] ?? trimmed;

@@ -146,8 +146,8 @@ function ConsoleShell({ route, live }: { route: ParsedRoute; live: LiveStatusSta
             {announcement}
           </div>
 
-          <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-secondary)] px-3 py-1 text-xs font-medium text-[var(--text-primary)] break-all">
-            <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent-fg)]" />
+          <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1 text-xs font-medium text-[var(--text-primary)] shadow-xs break-all">
+            <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent-fg)] ring-4 ring-[var(--accent-soft)]" />
             {t("正在管理服务端")} · {server ? server.name + " · " + (server.platform === "Darwin" ? "macOS" : server.platform) : window.location.hostname}
           </div>
           {status && !status.storage.persistent && status.storage.warning && (
