@@ -1,6 +1,6 @@
 {
   "name": "locket-recorder",
-  "version": "1.7.64",
+  "version": "1.7.66",
   "description": "Locket Desktop — local server setup, voice capture and update management",
   "private": true,
   "license": "Apache-2.0",

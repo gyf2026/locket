@@ -62,6 +62,7 @@ let clientUpdateScriptCopied = false;
 let backendUpdateInfo = null;
 let backendUpdateStatusText = "";
 let backendUpdateBusy = false;
+let backendUpdateNeedsRecovery = false;
 let backendPollTimer = null;
 let backendRestartPreviousVersion = "";
 let backendOperation = null;
@@ -269,17 +270,17 @@ function render(status = current) {
     const scopeLabel = config.mode === "local" ? t("本机后端") : t("远程后端");
     const backendVer = backendUpdateInfo?.current_version ? ` v${backendUpdateInfo.current_version}` : "";
     ui["backend-version-label"].textContent = `${scopeLabel}${backendVer}`;
-    const backendActive = Boolean(
-      backendUpdateBusy
+    const backendPollingOrBusy = Boolean(backendUpdateBusy || backendPollTimer);
+    const backendApplyInProgress = Boolean(
+      backendPollingOrBusy
       || backendUpdateInfo?.apply?.state === "running"
-      || backendUpdateInfo?.apply?.state === "restarting"
-      || backendPollTimer,
+      || backendUpdateInfo?.apply?.state === "restarting",
     );
-    ui["check-backend-update"].disabled = busy || clientUpdateBusy || backendActive || !canOpenConsole;
-    const showBackendApply = Boolean(backendUpdateInfo?.available && backendUpdateInfo?.can_auto_update && !backendActive);
+    ui["check-backend-update"].disabled = busy || clientUpdateBusy || backendPollingOrBusy || !canOpenConsole;
+    const showBackendApply = Boolean(backendUpdateInfo?.available && backendUpdateInfo?.can_auto_update && !backendApplyInProgress);
     const showBackendRelease = Boolean(backendUpdateInfo?.available && !backendUpdateInfo?.can_auto_update && backendUpdateInfo?.release_url);
     ui["apply-backend-update"].hidden = !showBackendApply;
-    ui["apply-backend-update"].disabled = busy || clientUpdateBusy || backendActive || !canOpenConsole;
+    ui["apply-backend-update"].disabled = busy || clientUpdateBusy || backendApplyInProgress || !canOpenConsole;
     ui["apply-backend-update"].textContent = backendUpdateInfo?.reinstall ? t("清除并重新安装") : backendUpdateInfo?.latest_version
       ? t(`一键更新后端到 v${backendUpdateInfo.latest_version}`)
       : t("一键更新后端");
@@ -629,11 +630,45 @@ function stopBackendPolling() {
   backendPollStartedAt = 0;
 }
 
+function clearStaleBackendApplyState() {
+  const applyState = backendUpdateInfo?.apply?.state;
+  if (applyState === "running" || applyState === "restarting") {
+    backendUpdateInfo = { ...backendUpdateInfo, apply: { ...backendUpdateInfo.apply, state: "idle" } };
+  }
+}
+
 function resetBackendUpdateState() {
   stopBackendPolling();
   backendUpdateInfo = null;
   backendUpdateStatusText = "";
   backendUpdateBusy = false;
+  backendUpdateNeedsRecovery = false;
+}
+
+function recoverBackendUpdateAfterReconnect() {
+  if (!backendUpdateNeedsRecovery || backendUpdateBusy || backendPollTimer) return;
+  backendUpdateNeedsRecovery = false;
+  clearStaleBackendApplyState();
+  void api.pollBackendUpdate().then(info => {
+    backendUpdateInfo = info;
+    const state = info?.apply?.state;
+    if (state === "running" || state === "restarting") {
+      backendUpdateBusy = true;
+      backendRestartPreviousVersion = info.current_version || backendRestartPreviousVersion;
+      backendOperation = info.operation?.operation_id ?? backendOperation;
+      backendTarget = info.operation?.target || info.latest_version || backendTarget;
+      backendPollStartedAt = Date.now();
+      backendUpdateStatusText = formatBackendStatus(info);
+      render();
+      scheduleBackendPoll();
+      return;
+    }
+    backendUpdateStatusText = formatBackendStatus(info);
+    render();
+  }).catch(() => {
+    backendUpdateNeedsRecovery = true;
+    render();
+  });
 }
 
 function formatBackendStatus(info) {
@@ -662,6 +697,8 @@ function scheduleBackendPoll() {
   if (backendPollTimer) clearTimeout(backendPollTimer);
   if (Date.now() - backendPollStartedAt > BACKEND_POLL_TIMEOUT_MS) {
     stopBackendPolling();
+    clearStaleBackendApplyState();
+    backendUpdateNeedsRecovery = true;
     backendUpdateBusy = false;
     backendUpdateStatusText = "等待后端重启超时，请稍后重新检查后端版本。";
     render();
@@ -685,6 +722,7 @@ async function pollBackendUpdate() {
     }
     if (state === "error") {
       stopBackendPolling();
+      backendUpdateNeedsRecovery = false;
       backendUpdateBusy = false;
       backendUpdateStatusText = formatBackendStatus(info);
       render();
@@ -698,6 +736,7 @@ async function pollBackendUpdate() {
       && (!info.operation?.operation_id || ["verified", "completed"].includes(info.operation.state))
     ) {
       stopBackendPolling();
+      backendUpdateNeedsRecovery = false;
       backendUpdateBusy = false;
       backendUpdateStatusText = `后端已成功更新到 v${info.current_version}`;
       render();
@@ -706,12 +745,14 @@ async function pollBackendUpdate() {
     }
     if (backendRestartPreviousVersion && (!sameOperation || state === "idle")) {
       stopBackendPolling();
+      backendUpdateNeedsRecovery = false;
       backendUpdateBusy = false;
       backendUpdateStatusText = `后端已恢复运行（当前 v${info.current_version}），请检查更新结果。`;
       render();
       return;
     }
     stopBackendPolling();
+    backendUpdateNeedsRecovery = false;
     backendUpdateBusy = false;
     backendUpdateStatusText = formatBackendStatus(info);
     render();
@@ -979,6 +1020,7 @@ ui["check-backend-update"].onclick = () => {
   message("");
   render();
   void api.checkBackendUpdate(true).then(info => {
+    backendUpdateNeedsRecovery = false;
     backendUpdateInfo = info;
     backendUpdateStatusText = formatBackendStatus(info);
     if (info?.apply?.state === "running" || info?.apply?.state === "restarting") {
@@ -991,6 +1033,8 @@ ui["check-backend-update"].onclick = () => {
     }
     backendUpdateBusy = false;
   }).catch(err => {
+    clearStaleBackendApplyState();
+    backendUpdateNeedsRecovery = true;
     backendUpdateStatusText = err.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
     backendUpdateBusy = false;
   }).finally(() => {
@@ -1025,6 +1069,8 @@ ui["apply-backend-update"].onclick = () => {
     }
     scheduleBackendPoll();
   }).catch(err => {
+    clearStaleBackendApplyState();
+    backendUpdateNeedsRecovery = true;
     backendUpdateBusy = false;
     stopBackendPolling();
     backendUpdateStatusText = err.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
@@ -1039,6 +1085,7 @@ api.onProgress(text => {
   progressMessage = text === "已连接" ? "" : (text || "");
   if (current && text === "已连接" && !current.connected) {
     render({ ...current, connected: true, paused: false, connectionDetail: "" });
+    if (current?.config?.console) recoverBackendUpdateAfterReconnect();
   } else {
     render();
   }
@@ -1059,6 +1106,9 @@ function stopWhenBlocked() {
 
 api.onStatus(next => {
   render(next);
+  if (next?.config?.console && (next.connected || next.paused)) {
+    recoverBackendUpdateAfterReconnect();
+  }
   if (next.uploadBlocked) stopWhenBlocked();
 });
 ui["offline-minutes"].onchange = () => {

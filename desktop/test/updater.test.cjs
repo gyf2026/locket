@@ -576,3 +576,139 @@ test("an up-to-date recorder needs only the public Latest manifest", async () =>
   assert.equal(info.available, false);
   assert.deepEqual(calls, ["https://github.com/gyf2026/locket-memory/releases/latest/download/recorder-locket-manifest.json"]);
 });
+
+test("backend update button recovers after restart timeout, error, and reconnect", async () => {
+  const vm = require("node:vm");
+  const rendererSrc = readFileSync(join(__dirname, "../src/renderer.js"), "utf8");
+  const html = readFileSync(join(__dirname, "../src/index.html"), "utf8");
+  const ids = [...new Set([...html.matchAll(/id="([^"]+)"/g)].map(m => m[1]))];
+
+  function makeEl(id) {
+    return {
+      id,
+      hidden: false,
+      disabled: false,
+      textContent: "",
+      value: "",
+      className: "",
+      dataset: {},
+      style: {},
+      setAttribute() {},
+      getAttribute() { return null; },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      focus() {},
+    };
+  }
+
+  const elements = new Map(ids.map(id => [id, makeEl(id)]));
+  let statusHandler = null;
+  let pollCalls = 0;
+  let pollImpl = async () => ({
+    current_version: "1.7.65",
+    latest_version: "1.7.65",
+    available: false,
+    can_auto_update: true,
+    apply: { state: "idle" },
+    operation: { operation_id: "op1", state: "verified" },
+  });
+  let checkImpl = async () => { throw new Error("timeout"); };
+
+  const connectedStatus = {
+    appVersion: "1.7.64",
+    connected: true,
+    paused: false,
+    config: { mode: "remote", server: "https://example.ts.net:10000", console: true },
+    upload: { pending: 0, failed: 0, uploading: false, pendingBytes: 0, maxBytes: 1000 },
+  };
+  const disconnectedStatus = { ...connectedStatus, connected: false };
+
+  const apiMock = {
+    status: async () => disconnectedStatus,
+    localStatus: async () => ({ state: "absent" }),
+    setOfflineMinutes: async v => v,
+    setLanguage: async () => {},
+    connect: async () => disconnectedStatus,
+    pollBackendUpdate: async () => {
+      pollCalls += 1;
+      return pollImpl();
+    },
+    checkBackendUpdate: async () => checkImpl(),
+    applyBackendUpdate: async () => ({}),
+    onProgress() {},
+    onClientUpdateProgress() {},
+    onFlush() {},
+    onStatus(fn) { statusHandler = fn; },
+    onQueue() {},
+    onToggleRecording() {},
+  };
+
+  const ctx = vm.createContext({
+    console,
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    Date: { now: () => 1_000_000 },
+    performance: { now: () => 0 },
+    createClipClock: () => () => 0,
+    Math,
+    Promise,
+    Error,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    JSON,
+    URL,
+    localStorage: { getItem: () => null, setItem() {} },
+    navigator: { language: "zh-CN" },
+    document: {
+      hidden: false,
+      documentElement: { lang: "zh-CN" },
+      title: "",
+      getElementById: id => elements.get(id) || null,
+      querySelectorAll: sel => (sel === "[id]" ? [...elements.values()] : []),
+      addEventListener() {},
+    },
+    window: {
+      locket: apiMock,
+      addEventListener() {},
+      requestAnimationFrame: cb => cb(),
+    },
+    translateRecorder: text => text,
+  });
+
+  vm.runInContext(rendererSrc, ctx);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  // Simulate stale "restarting" state left after a poll timeout.
+  statusHandler(disconnectedStatus);
+  vm.runInContext(`
+    backendUpdateInfo = { current_version: "1.7.64", available: true, can_auto_update: true, apply: { state: "restarting" } };
+    backendPollStartedAt = 0;
+    scheduleBackendPoll();
+  `, ctx);
+  assert.equal(elements.get("backend-update-status").textContent, "等待后端重启超时，请稍后重新检查后端版本。");
+
+  // Reconnect triggers one-shot non-forcing pollBackendUpdate and unlocks the button cleanly.
+  statusHandler(connectedStatus);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(pollCalls, 1);
+  assert.equal(elements.get("check-backend-update").disabled, false);
+  assert.equal(elements.get("backend-update-status").textContent, "后端已是最新版本（v1.7.65）");
+
+  // Even if checkBackendUpdate fails while apply.state is stale "restarting", button stays enabled.
+  vm.runInContext(`backendUpdateInfo = { current_version: "1.7.64", available: true, can_auto_update: true, apply: { state: "restarting" } };`, ctx);
+  checkImpl = async () => { throw new Error("network failed"); };
+  elements.get("check-backend-update").onclick();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(elements.get("check-backend-update").disabled, false);
+  assert.equal(elements.get("backend-update-status").textContent, "network failed");
+});

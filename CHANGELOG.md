@@ -8,7 +8,8 @@ All notable changes to Locket are listed here. The format follows [Keep a Change
 
 - Unblocked `LLMTaskQueue.wait()` immediately on shutdown when a background worker thread is stalled on an in-flight LLM request.
 - Added bounded shutdown timeouts in `_shutdown()` so online updates and restarts can finish cleanly even when a background task, audio pipeline, or store call hangs.
-- Backend release. Locket Desktop stays at 1.7.64.
+- Fixed Locket Desktop keeping **Check backend update** disabled after a backend restart timeout or failed update check; stale apply state is now cleared and backend update status auto-refreshes once reconnected.
+- Combined backend and Locket Desktop release.
 
 ## [1.7.65] - 2026-12-22
 
